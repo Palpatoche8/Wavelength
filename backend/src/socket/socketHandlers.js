@@ -218,15 +218,30 @@ export function setupSocketHandlers(io) {
       // Diffuser la liste (la room n'est plus 'waiting')
       broadcastRoomsList();
 
-      // Délai pour permettre au front de monter GamePlay avant de recevoir round-started
+      // Délai pour permettre au front de monter GamePlay
       setTimeout(() => {
         const currentRoom = gameManager.getRoom(roomCode);
-        if (!currentRoom || currentRoom.gameState !== 'playing') return;
+        if (!currentRoom) return;
 
-        // Envoyer round-started pour initialiser l'UI du round 1
+        // Mode FFA parallèle : envoyer sa cible/thème privé à CHAQUE maître
+        if (currentRoom.game && currentRoom.game.cycleMasters) {
+          currentRoom.game.cycleMasters.forEach(master => {
+            const sock = io.sockets.sockets.get(master.playerId);
+            if (sock) {
+              sock.emit('your-master-info', {
+                card: master.card,
+                targetValue: master.targetValue
+              });
+            }
+          });
+          return;
+        }
+
+        // Mode séquentiel (solo/teams)
+        if (currentRoom.gameState !== 'playing') return;
+
         gameManager.emitSanitizedRoom(io, roomCode, 'round-started', { success: true });
 
-        // Envoyer la cible au psychique
         if (currentRoom.game && currentRoom.game.psychicId) {
           const psychicSocket = io.sockets.sockets.get(currentRoom.game.psychicId);
           if (psychicSocket) {
@@ -237,19 +252,13 @@ export function setupSocketHandlers(io) {
           }
         }
 
-        // Démarrer le timer si activé
         if (currentRoom.settings.timerEnabled) {
           const onTick = (remainingTime) => {
-            io.to(roomCode).emit('timer-tick', {
-              remainingTime,
-              roomCode
-            });
+            io.to(roomCode).emit('timer-tick', { remainingTime, roomCode });
           };
-
-          const onExpire = (roomCode) => {
-            io.to(roomCode).emit('timer-expired', { roomCode });
+          const onExpire = (rc) => {
+            io.to(rc).emit('timer-expired', { roomCode: rc });
           };
-
           gameManager.startRoundTimer(roomCode, 'psychic', onTick, onExpire);
         }
       }, 100);
@@ -273,9 +282,12 @@ export function setupSocketHandlers(io) {
       gameManager.emitSanitizedRoom(io, roomCode, 'card-refreshed', { success: true });
     });
 
-    // Le psychique soumet un indice
+    // Le psychique soumet un indice (ou chaque joueur en FFA parallèle)
     socket.on('submit-clue', ({ roomCode, clue }) => {
       console.log(`💡 Indice soumis dans ${roomCode}: "${clue}"`);
+
+      const beforeRoom = gameManager.getRoom(roomCode);
+      const wasCollecting = beforeRoom && beforeRoom.gameState === 'collecting';
 
       const room = gameManager.submitClue(roomCode, socket.id, clue);
 
@@ -287,16 +299,31 @@ export function setupSocketHandlers(io) {
         return;
       }
 
-      // Informer tous les joueurs de l'indice (clue est public)
+      // Confirmation privée au joueur qui vient de soumettre (utile en collecting)
+      socket.emit('clue-accepted', { success: true });
+
+      // Mode FFA parallèle
+      if (wasCollecting) {
+        // Diffuser le nouvel état (room sanitisée)
+        gameManager.emitSanitizedRoom(io, roomCode, 'room-updated');
+
+        // Si on vient de passer en 'guessing', annoncer le 1er maître
+        if (room.gameState === 'guessing') {
+          gameManager.emitSanitizedRoom(io, roomCode, 'master-reveal-start', {
+            currentMasterIndex: room.game.currentMasterIndex
+          });
+        }
+        return;
+      }
+
+      // Mode séquentiel (solo/teams) : ancien comportement
       gameManager.emitSanitizedRoom(io, roomCode, 'clue-submitted', { success: true, clue });
 
-      // Démarrer le timer des joueurs si activé
       if (room.settings.timerEnabled) {
         const onTick = (remainingTime) => {
           io.to(roomCode).emit('timer-tick', { remainingTime, roomCode });
         };
         const onExpire = (rc) => {
-          // Forcer la révélation même si tous n'ont pas répondu
           const expiredRoom = gameManager.getRoom(rc);
           if (expiredRoom && expiredRoom.gameState === 'playing') {
             expiredRoom.gameState = 'revealing';
@@ -355,21 +382,40 @@ export function setupSocketHandlers(io) {
       }
     });
 
-    // Helper : annonce un nouveau round (sanitize + cible privée + timer)
+    // Helper : annonce un nouveau round
     const announceNewRound = (roomCode, room) => {
-      // Nouveau tour (sanitisé)
-      gameManager.emitSanitizedRoom(io, roomCode, 'round-started', { success: true });
+      // Mode FFA parallèle : annoncer selon la nouvelle phase
+      if (room.game && room.game.cycleMasters) {
+        if (room.gameState === 'guessing') {
+          // Maître suivant du cycle : annonce + redistribuer les cibles privées
+          gameManager.emitSanitizedRoom(io, roomCode, 'master-reveal-start', {
+            currentMasterIndex: room.game.currentMasterIndex
+          });
+        } else if (room.gameState === 'collecting') {
+          // Nouveau cycle : re-envoyer à chaque maître son card/target
+          gameManager.emitSanitizedRoom(io, roomCode, 'cycle-started', {
+            currentCycle: room.game.currentCycle
+          });
+          room.game.cycleMasters.forEach(master => {
+            const sock = io.sockets.sockets.get(master.playerId);
+            if (sock) {
+              sock.emit('your-master-info', {
+                card: master.card,
+                targetValue: master.targetValue
+              });
+            }
+          });
+        }
+        return;
+      }
 
-      // Envoyer la cible UNIQUEMENT au nouveau psychique
+      // Mode séquentiel (solo/teams)
+      gameManager.emitSanitizedRoom(io, roomCode, 'round-started', { success: true });
       const psychicSocket = io.sockets.sockets.get(room.game.psychicId);
       if (psychicSocket) {
         psychicSocket.emit('target-revealed', { targetValue: room.game.targetValue });
         console.log(`🎯 Cible ${room.game.targetValue} envoyée au psychique ${room.game.psychicId}`);
-      } else {
-        console.warn(`⚠️ Socket psychique ${room.game.psychicId} introuvable`);
       }
-
-      // Démarrer le timer psychique si activé
       if (room.settings.timerEnabled) {
         const onTick = (remainingTime) => {
           io.to(roomCode).emit('timer-tick', { remainingTime, roomCode });

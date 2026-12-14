@@ -24,17 +24,81 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
   const [hasSubmitted, setHasSubmitted] = useState(false); // Le joueur a-t-il déjà soumis sa réponse ?
   const progressingRef = useRef(false); // Guard pour éviter double progression
   const timeoutRef = useRef(null); // Ref pour le timeout de progression auto
+  // Infos privées pour le mode FFA parallèle (card + target personnels du joueur)
+  const [myMasterInfo, setMyMasterInfo] = useState(null);
 
   const game = currentRoom?.game;
   const currentPlayer = currentRoom?.players?.find(p => p.name === playerName);
-  const isPsychic = currentPlayer?.id === game?.psychicId;
-  const psychicPlayer = currentRoom?.players?.find(p => p.id === game?.psychicId);
   const gameMode = currentRoom?.settings?.gameMode || 'ffa';
   const isTeamsMode = gameMode === 'teams';
   const isSoloMode = gameMode === 'solo';
+  const isParallelCycleMode = !!game?.cycleMasters;
+
+  // Nouvelles dérivations pour le mode FFA parallèle
+  const myMaster = isParallelCycleMode
+    ? game?.cycleMasters?.find(m => m.playerId === currentPlayer?.id)
+    : null;
+  const currentCycleMaster = isParallelCycleMode && typeof game?.currentMasterIndex === 'number'
+    ? game.cycleMasters[game.currentMasterIndex]
+    : null;
+
+  // isPsychic : en mode séquentiel = celui qui a psychicId, en FFA parallèle = je suis le currentMaster révélé
+  const isPsychic = isParallelCycleMode
+    ? (currentCycleMaster && currentPlayer && currentCycleMaster.playerId === currentPlayer.id)
+    : currentPlayer?.id === game?.psychicId;
+
+  const psychicPlayer = isParallelCycleMode
+    ? (currentCycleMaster ? currentRoom?.players?.find(p => p.id === currentCycleMaster.playerId) : null)
+    : currentRoom?.players?.find(p => p.id === game?.psychicId);
+
   const currentTeam = game?.currentTeam;
   const isMyTeamPlaying = isTeamsMode && currentPlayer?.team === currentTeam;
   const canPlay = !isPsychic && (!isTeamsMode || isMyTeamPlaying);
+
+  // === Helpers unifiés pour l'affichage (mode séquentiel vs FFA parallèle) ===
+  const phase = currentRoom?.gameState; // 'collecting' | 'guessing' | 'revealing' | 'scoring' | 'playing' | 'finished'
+  const isCollectingPhase = phase === 'collecting';
+  const isGuessingPhase = phase === 'guessing';
+  const isRevealPhase = phase === 'revealing' || phase === 'scoring';
+
+  // Carte à afficher au centre
+  const displayedCard = isParallelCycleMode
+    ? (isCollectingPhase ? myMasterInfo?.card : currentCycleMaster?.card)
+    : game?.currentCard;
+
+  // Indice à afficher (en phase guessing/reveal pour FFA)
+  const displayedClue = isParallelCycleMode
+    ? currentCycleMaster?.clue
+    : game?.clue;
+
+  // Cible à afficher au maître
+  const displayedTarget = isParallelCycleMode
+    ? (isCollectingPhase ? myMasterInfo?.targetValue : currentCycleMaster?.targetValue)
+    : (targetValue ?? game?.targetValue);
+
+  // Guesses à afficher (pour "N/M ont validé" ou reveal)
+  const displayedGuesses = isParallelCycleMode
+    ? (currentCycleMaster?.guesses || [])
+    : (game?.guesses || []);
+
+  // Est-ce qu'on doit afficher la zone de saisie d'indice ?
+  const showClueInput = isParallelCycleMode
+    ? (isCollectingPhase && myMaster && !myMaster.clue)
+    : (isPsychic && !game?.clue && !isSoloMode && phase === 'playing');
+
+  // Nombre de joueurs attendus pour les guesses sur le maître courant
+  const expectedGuessersCount = isParallelCycleMode && currentCycleMaster
+    ? currentRoom?.players?.filter(p => p.id !== currentCycleMaster.playerId && !p.disconnected).length || 0
+    : currentRoom?.players?.filter(p => p.id !== game?.psychicId && !p.disconnected).length || 0;
+
+  const answeredCount = displayedGuesses.filter(g => g.hasAnswered || g.guessValue !== undefined).length;
+
+  // Est-ce que l'hôte doit voir "Maître suivant" (phase scoring en FFA parallèle)
+  const isHost = currentPlayer?.isHost;
+  const canAdvance = isHost && isParallelCycleMode && phase === 'scoring';
+  const isLastMasterOfCycle = isParallelCycleMode && game && game.currentMasterIndex !== null &&
+    game.currentMasterIndex + 1 >= (game.cycleMasters?.length || 0);
+  const isLastCycle = isParallelCycleMode && game && game.currentCycle >= game.totalCycles;
 
   // Hook pour gérer le timer
   const timerEnabled = currentRoom?.settings?.timerEnabled && currentRoom?.gameState === 'playing';
@@ -131,6 +195,35 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
       setHasSubmitted(true);
     };
 
+    // === FFA parallèle ===
+    const handleYourMasterInfo = ({ card, targetValue }) => {
+      // Chaque joueur reçoit SON card + SA cible pour la phase collecting
+      setMyMasterInfo({ card, targetValue });
+    };
+
+    const handleMasterRevealStart = () => {
+      // Nouveau maître révélé : reset l'état de guess pour les joueurs
+      setHasSubmitted(false);
+      setDialValue(10);
+      setShowResult(false);
+      setLastResult(null);
+    };
+
+    const handleCycleStarted = () => {
+      // Nouveau cycle : reset tout et attente de 'your-master-info'
+      setHasSubmitted(false);
+      setClueText('');
+      setDialValue(10);
+      setShowResult(false);
+      setLastResult(null);
+      setMyMasterInfo(null); // sera redéfini par 'your-master-info'
+    };
+
+    const handleClueAccepted = () => {
+      // Confirmation privée que l'indice a été accepté
+      setClueText('');
+    };
+
     socket.on('room-updated', handleRoomUpdated);
     socket.on('game-started', handleGameStarted);
     socket.on('target-revealed', handleTargetRevealed);
@@ -141,6 +234,10 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
     socket.on('game-reset', handleGameReset);
     socket.on('card-refreshed', handleCardRefreshed);
     socket.on('guess-accepted', handleGuessAccepted);
+    socket.on('your-master-info', handleYourMasterInfo);
+    socket.on('master-reveal-start', handleMasterRevealStart);
+    socket.on('cycle-started', handleCycleStarted);
+    socket.on('clue-accepted', handleClueAccepted);
 
     return () => {
       socket.off('room-updated', handleRoomUpdated);
@@ -153,6 +250,10 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
       socket.off('game-reset', handleGameReset);
       socket.off('card-refreshed', handleCardRefreshed);
       socket.off('guess-accepted', handleGuessAccepted);
+      socket.off('your-master-info', handleYourMasterInfo);
+      socket.off('master-reveal-start', handleMasterRevealStart);
+      socket.off('cycle-started', handleCycleStarted);
+      socket.off('clue-accepted', handleClueAccepted);
     };
   }, [socket, isPsychic]);
 
@@ -199,9 +300,9 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
     });
   };
 
-  // Auto-progression après 6 secondes en mode scoring (avec compte à rebours)
+  // Auto-progression après 6 secondes en mode scoring (désactivée en FFA parallèle)
   useEffect(() => {
-    const autoProgress = currentRoom?.settings?.autoProgressRounds !== false;
+    const autoProgress = currentRoom?.settings?.autoProgressRounds !== false && !isParallelCycleMode;
 
     if (currentRoom?.gameState === 'scoring' && showResult && autoProgress) {
       // Si un timeout est déjà en cours, ne pas en créer un nouveau
@@ -619,27 +720,35 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                 </>
               )}
             </div>
-             {/* Indice affiché */}
-            {game?.clue && (
+             {/* Indice affiché (mode séquentiel ou maître courant en FFA) */}
+            {displayedClue && (
               <div className="bg-blue-100 border-2 border-blue-400 rounded-lg p-3 mb-3">
                 <h3 className="text-sm font-semibold text-blue-800 mb-1">
                    Indice de {psychicPlayer?.name}
                 </h3>
-                <p className="text-lg font-bold text-blue-900">"{game.clue}"</p>
+                <p className="text-lg font-bold text-blue-900">"{displayedClue}"</p>
               </div>
             )}
           </div>
 
           {/* Colonne centrale - Jeu */}
           <div className="lg:col-span-2">
-            {/* Carte actuelle - SEULEMENT le texte, pas de spectre */}
-            {game?.currentCard && (
+            {/* Carte actuelle - affichée selon le mode */}
+            {displayedCard && (
               <div className="bg-white/10 backdrop-blur-xl rounded-2xl shadow-2xl p-3 mb-3 border border-white/20">
                 <div className="flex items-center justify-center gap-2 mb-2">
                   <h3 className="text-center text-sm font-bold text-white">
                     🎯 Thème
+                    {isParallelCycleMode && isGuessingPhase && currentCycleMaster && (
+                      <span className="ml-2 text-xs font-normal text-white/70">
+                        de {currentCycleMaster.playerName}
+                      </span>
+                    )}
+                    {isParallelCycleMode && isCollectingPhase && (
+                      <span className="ml-2 text-xs font-normal text-white/70">(le vôtre)</span>
+                    )}
                   </h3>
-                  {isPsychic && !game?.clue && (
+                  {showClueInput && (
                     <motion.button
                       onClick={handleRefreshCard}
                       className="px-2 py-1 bg-purple-500/40 hover:bg-purple-500/60 text-white rounded-md text-xs font-semibold border border-purple-300/50 transition"
@@ -655,7 +764,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                   <div className="flex-1 text-center">
                     <div className="bg-blue-100 rounded-lg p-2 border-2 border-blue-300">
                       <p className="text-xs font-bold text-blue-800">
-                        {game.currentCard.left}
+                        {displayedCard.left}
                       </p>
                     </div>
                   </div>
@@ -663,7 +772,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                   <div className="flex-1 text-center">
                     <div className="bg-orange-100 rounded-lg p-2 border-2 border-orange-300">
                       <p className="text-xs font-bold text-orange-800">
-                        {game.currentCard.right}
+                        {displayedCard.right}
                       </p>
                     </div>
                   </div>
@@ -671,22 +780,21 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
               </div>
             )}
 
-            {/* Zone psychique (masquée en mode solo car il n'y a pas d'indice à donner) */}
-            {isPsychic && !game?.clue && !isSoloMode && (
+            {/* Zone saisie indice — unifie les 2 modes */}
+            {showClueInput && (
               <div className="bg-purple-100 border-2 border-purple-400 rounded-lg p-3 mb-3">
                 <h3 className="text-lg font-bold text-purple-800 mb-2">
-                   Vous êtes le Maitre !
+                  Vous êtes le Maitre !
                 </h3>
                 <p className="text-gray-700 mb-1">
                   La valeur secrète est : <strong className="text-2xl text-purple-900">
-                    {targetValue !== null ? targetValue : (game?.targetValue !== null && game?.targetValue !== undefined ? game.targetValue : '...')}
+                    {displayedTarget != null ? displayedTarget : '...'}
                   </strong>
                 </p>
                 <p className="text-xs text-gray-600 mb-2">
                   {isTeamsMode
                     ? `Donnez un indice pour aider votre équipe ${currentPlayer?.team === 'blue' ? '🔵 Bleue' : '🔴 Rouge'} à deviner cette valeur (entre 1 et 20).`
-                    : 'Donnez un indice pour aider les joueurs à deviner cette valeur (entre 1 et 20).'}
-                  {' '}Plus {isTeamsMode ? 'votre équipe' : 'les joueurs'} se rapprochent de la cible, plus vous gagnez de points !
+                    : 'Donnez un indice pour aider les autres à deviner cette valeur (entre 1 et 20).'}
                 </p>
 
                 <div className="flex gap-2">
@@ -709,7 +817,20 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
               </div>
             )}
 
-            {/* Zone solo - le maître voit sa valeur et peut passer directement au tour suivant */}
+            {/* Phase collecting FFA : afficher "N/M joueurs ont donné leur indice" */}
+            {isParallelCycleMode && isCollectingPhase && myMaster && myMaster.clue && (
+              <div className="bg-blue-50 border-2 border-blue-300 rounded-lg p-3 mb-3">
+                <p className="text-blue-800 text-sm font-semibold">
+                  ✓ Votre indice "{myMaster.clue}" a été envoyé.
+                </p>
+                <p className="text-blue-700 text-xs mt-1">
+                  {game.cycleMasters.filter(m => m.clue).length}/{game.cycleMasters.length} joueurs ont donné leur indice.
+                  En attente des autres...
+                </p>
+              </div>
+            )}
+
+            {/* Zone solo */}
             {isSoloMode && (
               <div className="bg-purple-100 border-2 border-purple-400 rounded-lg p-3 mb-3">
                 <h3 className="text-lg font-bold text-purple-800 mb-2">
@@ -744,20 +865,20 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
               </div>
             )}
 
-            {/* Cadran */}
-            {!showResult && (
+            {/* Cadran - visible pendant guessing (FFA), playing (séquentiel) ou pour le maître (toujours) */}
+            {!showResult && !isCollectingPhase && displayedCard && (
               <div className="bg-white/5 backdrop-blur-lg rounded-2xl shadow-2xl p-4 mb-3 border border-white/10">
                 <Dial
                   value={dialValue}
                   onValueChange={setDialValue}
-                  targetValue={isPsychic ? (targetValue ?? game?.targetValue ?? null) : null}
+                  targetValue={isPsychic ? (displayedTarget ?? null) : null}
                   showTarget={isPsychic}
-                  showColoredZones={isPsychic && !game?.clue}
-                  disabled={isPsychic || !game?.clue || (isTeamsMode && !isMyTeamPlaying)}
+                  showColoredZones={isPsychic && !displayedClue}
+                  disabled={isPsychic || !displayedClue || (isTeamsMode && !isMyTeamPlaying)}
                 />
 
                 {/* Bouton de validation (joueurs qui peuvent jouer, après l'indice) */}
-                {canPlay && game?.clue && (
+                {canPlay && displayedClue && (
                   <div className="mt-3 text-center">
                     {!hasSubmitted ? (
                       <button
@@ -771,38 +892,26 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                         <p className="text-blue-800 text-sm font-semibold">
                           ⏳ En attente des autres joueurs...
                         </p>
-                        {(() => {
-                          const expectedCount = currentRoom.players.filter(p => p.id !== game?.psychicId && !p.disconnected).length;
-                          const answeredCount = (game?.guesses || []).filter(g => g.hasAnswered || g.guessValue !== undefined).length;
-                          return (
-                            <p className="text-blue-700 text-xs mt-1">
-                              {answeredCount}/{expectedCount} joueurs ont validé
-                            </p>
-                          );
-                        })()}
+                        <p className="text-blue-700 text-xs mt-1">
+                          {answeredCount}/{expectedGuessersCount} joueurs ont validé
+                        </p>
                       </div>
                     )}
                   </div>
                 )}
 
                 {/* Indicateur "N/M ont validé" visible pour le maître aussi */}
-                {isPsychic && game?.clue && !showResult && !isSoloMode && (
+                {isPsychic && displayedClue && !showResult && !isSoloMode && (
                   <div className="mt-3 text-center">
-                    {(() => {
-                      const expectedCount = currentRoom.players.filter(p => p.id !== game?.psychicId && !p.disconnected).length;
-                      const answeredCount = (game?.guesses || []).filter(g => g.hasAnswered || g.guessValue !== undefined).length;
-                      return (
-                        <div className="bg-purple-100/30 backdrop-blur-sm border border-purple-300/40 rounded-lg p-2">
-                          <p className="text-white text-sm">
-                            ⏳ {answeredCount}/{expectedCount} joueurs ont validé
-                          </p>
-                        </div>
-                      );
-                    })()}
+                    <div className="bg-purple-100/30 backdrop-blur-sm border border-purple-300/40 rounded-lg p-2">
+                      <p className="text-white text-sm">
+                        ⏳ {answeredCount}/{expectedGuessersCount} joueurs ont validé
+                      </p>
+                    </div>
                   </div>
                 )}
 
-                {!game?.clue && !isPsychic && (
+                {!displayedClue && !isPsychic && !isParallelCycleMode && (
                   <div className="mt-3 text-center">
                     <p className="text-gray-600 text-xs">
                       Attendez l'indice du Maitre...
@@ -810,7 +919,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                   </div>
                 )}
 
-                {isTeamsMode && !isPsychic && !isMyTeamPlaying && game?.clue && (
+                {isTeamsMode && !isPsychic && !isMyTeamPlaying && displayedClue && (
                   <div className="mt-3 text-center">
                     <p className="text-gray-600 text-xs">
                       C'est au tour de l'équipe {currentTeam === 'blue' ? 'Bleue' : 'Rouge'}. Attendez votre tour...
@@ -910,8 +1019,29 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                   </div>
                 )}
 
-                {/* Progression automatique ou bouton manuel */}
-                {currentRoom?.settings?.autoProgressRounds !== false ? (
+                {/* Progression : FFA parallèle a sa propre logique */}
+                {isParallelCycleMode ? (
+                  canAdvance ? (
+                    <div className="mt-3 flex justify-center">
+                      <motion.button
+                        onClick={handleNextRound}
+                        className="px-6 py-3 bg-gradient-to-r from-indigo-600 to-purple-600 text-white rounded-lg font-bold text-base hover:from-indigo-700 hover:to-purple-700 transition shadow-lg"
+                        whileHover={{ scale: 1.02 }}
+                        whileTap={{ scale: 0.98 }}
+                      >
+                        {isLastMasterOfCycle
+                          ? (isLastCycle ? '🏁 Voir les résultats' : '➡️ Cycle suivant')
+                          : '➡️ Maître suivant'}
+                      </motion.button>
+                    </div>
+                  ) : (
+                    <div className="mt-3 text-center">
+                      <p className="text-gray-600 text-xs">
+                        Attendez que l'hôte passe au maître suivant...
+                      </p>
+                    </div>
+                  )
+                ) : currentRoom?.settings?.autoProgressRounds !== false ? (
                   <div className="mt-3 text-center">
                     {countdown !== null && (
                       <div className="bg-gradient-to-r from-blue-100 to-indigo-100 border-2 border-indigo-300 rounded-lg p-3">

@@ -132,7 +132,7 @@ class GameManager {
 
     // Permettre de rejoindre une partie en cours (spectateur temporaire)
     // Le joueur pourra participer à partir du prochain round
-    const canJoin = room.gameState === 'waiting' || room.gameState === 'playing' || room.gameState === 'revealing' || room.gameState === 'scoring';
+    const canJoin = room.gameState === 'waiting' || room.gameState === 'playing' || room.gameState === 'revealing' || room.gameState === 'scoring' || room.gameState === 'collecting' || room.gameState === 'guessing';
 
     if (!canJoin) {
       console.log(`❌ ${playerName} ne peut pas rejoindre ${roomCode} : état invalide (${room.gameState})`);
@@ -228,7 +228,9 @@ class GameManager {
 
     // Si c'est le maître (psychique) qui se déconnecte pendant une partie active,
     // réassigner le rôle à un autre joueur connecté pour ne pas bloquer la partie
-    const wasPsychic = room.game && room.game.psychicId === playerId;
+    // Ne s'applique PAS en mode FFA parallèle (pas de concept de maître unique)
+    const isParallelCycle = room.game && room.game.cycleMasters;
+    const wasPsychic = !isParallelCycle && room.game && room.game.psychicId === playerId;
     if (wasPsychic && (room.gameState === 'playing' || room.gameState === 'revealing')) {
       // Trouver un autre joueur connecté (en mode teams, préférer un joueur de la même équipe)
       let candidatePlayers;
@@ -369,60 +371,121 @@ class GameManager {
       this.assignTeams(roomCode);
     }
 
-    // Initialiser le jeu avec custom cards si activées
+    // Initialiser le deck (custom cards si activées)
     const customCards = room.settings.customCardsEnabled
       ? customCardsManager.getCards(roomCode)
       : [];
-
-    // Prioriser les cartes custom si l'option est activée (elles apparaissent toutes en premier)
     const deck = createShuffledDeck(customCards, room.settings.customCardsEnabled && customCards.length > 0);
 
-    // Choisir psychique aléatoire au démarrage
-    const randomPsychicIndex = Math.floor(Math.random() * room.players.length);
-
-    // Calculer : totalRounds = nombre de cycles (chaque joueur est maître 1 fois par cycle)
-    // En solo/teams, on garde la sémantique "nombre de thèmes" pour ne rien casser.
-    // En FFA et whosaid : totalCycles × nb joueurs = nombre total de thèmes.
     const numPlayers = room.players.length;
-    const chosenCycles = room.settings.totalRounds || 2; // par défaut 2 cycles
-    let totalThemes;
-    if (room.settings.gameMode === 'teams' || room.settings.gameMode === 'solo') {
-      totalThemes = room.settings.totalRounds || (numPlayers * 2);
-    } else {
-      totalThemes = chosenCycles * numPlayers;
+    const chosenCycles = room.settings.totalRounds || 2;
+
+    // Mode FFA : nouveau déroulé "cycle parallèle"
+    // (teams et solo gardent l'ancien déroulé séquentiel pour ne rien casser)
+    if (room.settings.gameMode === 'ffa' || !room.settings.gameMode) {
+      return this._startParallelCycleGame(room, deck, chosenCycles);
     }
-    const totalCycles = (room.settings.gameMode === 'teams' || room.settings.gameMode === 'solo')
-      ? Math.max(1, Math.ceil(totalThemes / numPlayers))
-      : chosenCycles;
 
-    // Ordre des maîtres pour les cycles : permutation aléatoire des joueurs, répétée par cycle
-    // Chaque cycle réutilise le même ordre pour que chacun soit maître 1 fois par cycle.
-    const shuffledPlayerIndices = [...Array(numPlayers).keys()].sort(() => Math.random() - 0.5);
+    return this._startSequentialGame(room, deck);
+  }
 
-    // Choisir le premier psychique
+  /**
+   * Démarre une partie en mode "cycle parallèle" (FFA par défaut) :
+   * tous les joueurs sont maîtres en parallèle, puis reveal séquentiel.
+   * @private
+   */
+  _startParallelCycleGame(room, deck, totalCycles) {
+    const roomCode = room.code;
+    const numPlayers = room.players.length;
+    const totalThemes = totalCycles * numPlayers;
+
+    room.gameState = 'collecting';
+    room.game = {
+      deck,
+      deckCursor: 0, // prochaine carte à piocher
+      totalCycles,
+      currentCycle: 1,
+      totalRounds: totalThemes, // nb total de thèmes révélés dans la partie
+      currentRound: 1, // thème en cours (mis à jour après chaque reveal)
+      cycleMasters: [], // rempli ci-dessous
+      currentMasterIndex: null, // en phase guessing, pointe sur le maître révélé actuellement
+      startedAt: new Date(),
+      timerEnabled: !!room.settings.timerEnabled
+    };
+
+    this._generateCycleMasters(room);
+
+    console.log(`🎮 Partie FFA (cycle parallèle) créée dans ${roomCode}`);
+    console.log(`   ${totalCycles} cycles × ${numPlayers} joueurs = ${totalThemes} thèmes`);
+    console.log(`   Phase 'collecting' : chaque joueur a son thème et sa cible.`);
+
+    return room;
+  }
+
+  /**
+   * Prépare les masters du cycle courant : 1 carte + 1 cible par joueur.
+   * @private
+   */
+  _generateCycleMasters(room) {
+    const game = room.game;
+    const numPlayers = room.players.length;
+
+    const generateTargetValue = () => {
+      const u1 = Math.random();
+      const u2 = Math.random();
+      const z0 = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      let value = Math.round(10.5 + z0 * 5);
+      return Math.max(1, Math.min(20, value));
+    };
+
+    // Ordre aléatoire pour le passage séquentiel pendant la phase guessing
+    const order = [...Array(numPlayers).keys()].sort(() => Math.random() - 0.5);
+
+    game.cycleMasters = order.map((playerIdx) => {
+      const player = room.players[playerIdx];
+      const cardIdx = game.deckCursor % game.deck.length;
+      const card = game.deck[cardIdx];
+      game.deckCursor++;
+      return {
+        playerId: player.id,
+        playerName: player.name,
+        card,
+        targetValue: generateTargetValue(),
+        clue: null,
+        guesses: [], // {playerId, guessValue, points, zone, distance}
+        scored: false,
+        pointsWon: 0, // points gagnés par ce maître au reveal
+      };
+    });
+
+    game.currentMasterIndex = null;
+  }
+
+  /**
+   * Démarre une partie en mode séquentiel (solo/teams, ancien déroulé).
+   * @private
+   */
+  _startSequentialGame(room, deck) {
+    const roomCode = room.code;
+    const numPlayers = room.players.length;
+    const totalRounds = room.settings.totalRounds || (numPlayers * 2);
+
     let firstPsychicIndex;
     let firstPsychicId;
 
     if (room.settings.gameMode === 'teams') {
-      // Mode teams : équipe bleue commence
       const blueTeamPlayers = room.players.filter(p => p.team === 'blue');
       const randomBluePlayer = blueTeamPlayers[Math.floor(Math.random() * blueTeamPlayers.length)];
       firstPsychicId = randomBluePlayer.id;
       firstPsychicIndex = room.players.findIndex(p => p.id === firstPsychicId);
-    } else if (room.settings.gameMode === 'solo') {
-      // Mode solo : le seul joueur est toujours le maître
+    } else {
+      // solo
       firstPsychicIndex = 0;
       firstPsychicId = room.players[0].id;
-    } else {
-      // Mode FFA (et whosaid) : utiliser la permutation précalculée pour les cycles
-      firstPsychicIndex = shuffledPlayerIndices[0];
-      firstPsychicId = room.players[firstPsychicIndex].id;
     }
 
-    // Tirer la première carte
     const firstCard = deck[0];
 
-    // Générer la première cible (distribution gaussienne)
     const generateTargetValue = () => {
       const u1 = Math.random();
       const u2 = Math.random();
@@ -432,21 +495,16 @@ class GameManager {
     };
     const firstTarget = generateTargetValue();
 
-    // Initialiser le jeu avec le round 1 configuré
     room.gameState = 'playing';
     room.game = {
-      deck: deck,
+      deck,
       currentCardIndex: 0,
       currentCard: firstCard,
       targetValue: firstTarget,
       psychicIndex: firstPsychicIndex,
       psychicId: firstPsychicId,
-      currentRound: 1, // "Thème" numéro 1 (compte chaque thème joué)
-      totalRounds: totalThemes, // Nombre total de thèmes
-      totalCycles: totalCycles, // Nombre total de cycles (tours complets)
-      currentCycle: 1, // Cycle actuel (1 à totalCycles)
-      psychicOrder: shuffledPlayerIndices, // Ordre fixe des maîtres pour les cycles
-      psychicCycleIndex: 0, // Position dans psychicOrder (0 à numPlayers-1)
+      currentRound: 1,
+      totalRounds,
       guesses: [],
       clue: null,
       startedAt: new Date(),
@@ -456,22 +514,16 @@ class GameManager {
       currentTeam: room.settings.gameMode === 'teams' ? 'blue' : null
     };
 
-    console.log(`🎮 Partie créée dans ${roomCode}`);
-    console.log(`   Paramètres: timer=${room.settings.timerEnabled}, difficulté=${room.settings.difficulty}, thèmes=${totalThemes} (${totalCycles} cycles × ${numPlayers} joueurs)`);
-    console.log(`▶️ Tour ${room.game.currentRound}/${totalThemes} dans ${roomCode}`);
-    console.log(`   Psychique: ${room.players[firstPsychicIndex].name}`);
-    console.log(`   Carte: ${firstCard.left} ↔ ${firstCard.right}`);
-
-    // Valider la cohérence du jeu
+    console.log(`🎮 Partie ${room.settings.gameMode} créée dans ${roomCode} (mode séquentiel, ${totalRounds} thèmes)`);
     this.validateGameState(roomCode);
 
     return room;
   }
 
   /**
-   * Le psychique donne un indice
+   * Le psychique (ou chaque joueur en mode cycle parallèle) donne un indice
    * @param {string} roomCode - Code de la room
-   * @param {string} playerId - ID du psychique
+   * @param {string} playerId - ID du joueur qui soumet
    * @param {string} clue - Indice donné
    * @returns {Object|null} Room mise à jour ou null si erreur
    */
@@ -482,6 +534,32 @@ class GameManager {
       return null;
     }
 
+    // Mode FFA parallèle : chaque joueur soumet pour SON master pendant 'collecting'
+    if (room.gameState === 'collecting') {
+      const master = room.game.cycleMasters.find(m => m.playerId === playerId);
+      if (!master) {
+        console.log(`❌ ${playerId} n'a pas de master dans le cycle courant`);
+        return null;
+      }
+      if (master.clue) {
+        console.log(`⚠️ ${playerId} a déjà soumis son indice`);
+        return room;
+      }
+      master.clue = clue.trim().slice(0, 100);
+      console.log(`💡 Indice soumis par ${master.playerName} dans ${roomCode}: "${master.clue}"`);
+
+      // Si tous les masters ont donné leur indice, passer en phase 'guessing'
+      const allSubmitted = room.game.cycleMasters.every(m => m.clue);
+      if (allSubmitted) {
+        room.gameState = 'guessing';
+        room.game.currentMasterIndex = 0;
+        console.log(`➡️ Phase 'guessing' démarrée dans ${roomCode} (maître 1/${room.game.cycleMasters.length})`);
+      }
+
+      return room;
+    }
+
+    // Mode séquentiel (solo/teams) : ancien comportement
     if (room.game.psychicId !== playerId) {
       console.log(`❌ ${playerId} n'est pas le psychique`);
       return null;
@@ -513,17 +591,50 @@ class GameManager {
       return null;
     }
 
+    // Mode FFA parallèle : les joueurs devinent pour le currentMaster pendant 'guessing'
+    if (room.gameState === 'guessing') {
+      const game = room.game;
+      const currentMaster = game.cycleMasters[game.currentMasterIndex];
+      if (!currentMaster) return null;
+
+      // Le maître courant ne peut pas deviner sa propre cible
+      if (playerId === currentMaster.playerId) {
+        console.log(`❌ Le maître ne peut pas deviner sa propre cible`);
+        return null;
+      }
+
+      const clampedValue = Math.max(1, Math.min(20, Math.round(value)));
+
+      const existing = currentMaster.guesses.findIndex(g => g.playerId === playerId);
+      if (existing >= 0) {
+        currentMaster.guesses[existing].guessValue = clampedValue;
+      } else {
+        currentMaster.guesses.push({ playerId, guessValue: clampedValue });
+      }
+      console.log(`🎯 Guess ${clampedValue} de ${playerId} pour maître ${currentMaster.playerName}`);
+
+      // Si tous les joueurs (sauf le maître courant) ont répondu → passer en revealing
+      const expectedGuessers = room.players.filter(p => p.id !== currentMaster.playerId && !p.disconnected);
+      const allAnswered = expectedGuessers.every(p => currentMaster.guesses.some(g => g.playerId === p.id));
+
+      if (allAnswered) {
+        room.gameState = 'revealing';
+        console.log(`✅ Tous les joueurs ont répondu, reveal du maître ${currentMaster.playerName}`);
+      }
+
+      return room;
+    }
+
+    // Mode séquentiel (solo/teams) : ancien comportement
     if (room.gameState !== 'playing') {
       return null;
     }
 
-    // Vérifier que ce n'est pas le psychique qui soumet
     if (playerId === room.game.psychicId) {
       console.log(`❌ Le psychique ne peut pas soumettre de réponse`);
       return null;
     }
 
-    // En mode teams, vérifier que le joueur fait partie de l'équipe qui joue
     if (room.settings.gameMode === 'teams') {
       const player = room.players.find(p => p.id === playerId);
       if (!player || player.team !== room.game.currentTeam) {
@@ -532,22 +643,17 @@ class GameManager {
       }
     }
 
-    // Valider que la valeur est entre 1 et 20
     const clampedValue = Math.max(1, Math.min(20, Math.round(value)));
 
-    // Vérifier si le joueur a déjà répondu
     const existingGuessIndex = room.game.guesses.findIndex(g => g.playerId === playerId);
     if (existingGuessIndex >= 0) {
-      // Mettre à jour la réponse existante
       room.game.guesses[existingGuessIndex].guessValue = clampedValue;
       console.log(`🎯 Réponse mise à jour dans ${roomCode}: ${clampedValue} par ${playerId}`);
     } else {
-      // Ajouter nouvelle réponse
       room.game.guesses.push({ playerId, guessValue: clampedValue });
       console.log(`🎯 Réponse soumise dans ${roomCode}: ${clampedValue} par ${playerId}`);
     }
 
-    // En mode "chacun pour soi", vérifier si tous les joueurs non-psychiques ont répondu
     if (room.settings.gameMode !== 'teams') {
       const nonPsychicPlayers = room.players.filter(p => p.id !== room.game.psychicId);
       const allAnswered = nonPsychicPlayers.every(p =>
@@ -559,7 +665,6 @@ class GameManager {
         console.log(`✅ Tous les joueurs ont répondu, révélation !`);
       }
     } else {
-      // En mode teams, un seul joueur répond par tour (comportement actuel)
       room.gameState = 'revealing';
     }
 
@@ -634,8 +739,59 @@ class GameManager {
     // Arrêter le timer du round en cours
     timerManager.stopTimer(roomCode);
 
-    const { targetValue, guesses } = room.game;
     const difficulty = room.settings?.difficulty || 'normal';
+
+    // Mode FFA parallèle : reveal pour le currentMaster
+    if (room.game.cycleMasters) {
+      const game = room.game;
+      const master = game.cycleMasters[game.currentMasterIndex];
+      if (!master) return null;
+
+      const targetValue = master.targetValue;
+
+      // Calculer scores pour chaque guess
+      const results = master.guesses.map(g => {
+        const scored = this.calculateScore(targetValue, g.guessValue, difficulty);
+        return { ...g, ...scored };
+      });
+
+      console.log(`📊 Reveal maître ${master.playerName} dans ${roomCode} (cible ${targetValue}):`);
+
+      let totalForMaster = 0;
+      let guessersCount = 0;
+      results.forEach(r => {
+        const player = room.players.find(p => p.id === r.playerId);
+        if (player) {
+          player.score += r.points;
+          totalForMaster += r.points;
+          guessersCount++;
+          console.log(`   ${player.name}: ${r.guessValue} → ${r.points} pts`);
+        }
+      });
+
+      // Le maître gagne la moyenne (si >2 joueurs, comme avant)
+      if (guessersCount > 0 && room.players.length > 2) {
+        const masterPoints = Math.ceil(totalForMaster / guessersCount);
+        master.pointsWon = masterPoints;
+        const masterPlayer = room.players.find(p => p.id === master.playerId);
+        if (masterPlayer) {
+          masterPlayer.score += masterPoints;
+          console.log(`   ${master.playerName} (Maître) +${masterPoints} pts (moyenne)`);
+        }
+      }
+
+      master.guesses = results;
+      master.scored = true;
+      room.gameState = 'scoring';
+
+      return {
+        room,
+        result: { targetValue, guesses: results, master }
+      };
+    }
+
+    // Mode séquentiel (solo/teams) : ancien comportement
+    const { targetValue, guesses } = room.game;
 
     // Gestion des points selon le mode de jeu
     if (room.settings.gameMode === 'teams') {
@@ -732,6 +888,8 @@ class GameManager {
 
   /**
    * Passe au tour suivant
+   * - Mode FFA parallèle : au maître suivant du cycle, ou au prochain cycle, ou fin de partie
+   * - Mode séquentiel (solo/teams) : ancien comportement
    * @param {string} roomCode - Code de la room
    * @returns {Object|null} Room mise à jour
    */
@@ -749,6 +907,41 @@ class GameManager {
 
     room.game.isTransitioning = true;
 
+    // Mode FFA parallèle : nextMaster ou nextCycle
+    if (room.game.cycleMasters) {
+      const game = room.game;
+      timerManager.stopTimer(roomCode);
+
+      // Incrémenter le compteur global de thèmes
+      game.currentRound = Math.min(game.totalRounds, (game.currentRound || 0) + 1);
+
+      // Y a-t-il un maître suivant dans le cycle ?
+      if (game.currentMasterIndex !== null && game.currentMasterIndex + 1 < game.cycleMasters.length) {
+        game.currentMasterIndex++;
+        room.gameState = 'guessing';
+        console.log(`➡️ Maître suivant dans ${roomCode}: ${game.cycleMasters[game.currentMasterIndex].playerName} (${game.currentMasterIndex + 1}/${game.cycleMasters.length})`);
+        game.isTransitioning = false;
+        return room;
+      }
+
+      // Fin du cycle : démarrer le suivant ou terminer la partie
+      if (game.currentCycle < game.totalCycles) {
+        game.currentCycle++;
+        this._generateCycleMasters(room);
+        room.gameState = 'collecting';
+        console.log(`🔁 Nouveau cycle ${game.currentCycle}/${game.totalCycles} dans ${roomCode} (phase collecting)`);
+        game.isTransitioning = false;
+        return room;
+      }
+
+      // Fin de la partie
+      room.gameState = 'finished';
+      console.log(`🏁 Partie terminée dans ${roomCode}`);
+      game.isTransitioning = false;
+      return room;
+    }
+
+    // Mode séquentiel (solo/teams)
     const game = room.game;
 
     // Arrêter le timer du round précédent
@@ -855,19 +1048,40 @@ class GameManager {
       return null;
     }
 
-    // Vérifier que c'est le maître qui demande
+    // Mode FFA parallèle : chaque joueur peut changer SON thème tant qu'il n'a pas soumis son indice
+    if (room.game.cycleMasters) {
+      if (room.gameState !== 'collecting') {
+        console.log(`❌ Changement de carte impossible en phase ${room.gameState}`);
+        return null;
+      }
+      const master = room.game.cycleMasters.find(m => m.playerId === playerId);
+      if (!master) {
+        console.log(`❌ ${playerId} n'a pas de master`);
+        return null;
+      }
+      if (master.clue) {
+        console.log(`❌ ${master.playerName} a déjà soumis son indice`);
+        return null;
+      }
+      // Piocher une nouvelle carte du deck
+      const nextIdx = room.game.deckCursor % room.game.deck.length;
+      master.card = room.game.deck[nextIdx];
+      room.game.deckCursor++;
+      console.log(`🔀 Carte changée pour ${master.playerName}: ${master.card.left} ↔ ${master.card.right}`);
+      return room;
+    }
+
+    // Mode séquentiel (solo/teams) : ancien comportement
     if (room.game.psychicId !== playerId) {
       console.log(`❌ ${playerId} n'est pas le maître, ne peut pas changer la carte`);
       return null;
     }
 
-    // Vérifier que l'indice n'a pas encore été donné
     if (room.game.clue) {
       console.log(`❌ L'indice a déjà été donné, impossible de changer la carte`);
       return null;
     }
 
-    // Passer à la carte suivante du deck (garde la même cible)
     room.game.currentCardIndex = (room.game.currentCardIndex + 1) % room.game.deck.length;
     room.game.currentCard = room.game.deck[room.game.currentCardIndex];
 
@@ -1235,26 +1449,92 @@ class GameManager {
     }
 
     const game = { ...room.game };
+    const isRevealOrFinished = room.gameState === 'revealing' || room.gameState === 'scoring' || room.gameState === 'finished';
+
+    // === Mode FFA parallèle : sanitize cycleMasters ===
+    if (game.cycleMasters) {
+      const currentIdx = game.currentMasterIndex;
+      game.cycleMasters = game.cycleMasters.map((m, idx) => {
+        const isMe = m.playerId === forPlayerId;
+        const isCurrent = idx === currentIdx;
+        const isAfterCurrent = currentIdx !== null && idx > currentIdx;
+
+        // 1) Maîtres déjà scorés (révélés) : tout visible
+        if (m.scored) {
+          return m;
+        }
+
+        // 2) Soi-même : on voit TOUT de son propre master (sauf guesses, qui sont secrètes jusqu'au reveal)
+        if (isMe) {
+          const safeGuesses = (m.guesses || []).map(g => (
+            g.playerId === forPlayerId
+              ? g
+              : { playerId: g.playerId, hasAnswered: true }
+          ));
+          return { ...m, guesses: safeGuesses };
+        }
+
+        // 3) Maître courant en phase guessing : card + clue visibles, target cachée, guesses anonymisées
+        if (isCurrent && room.gameState === 'guessing') {
+          const safeGuesses = (m.guesses || []).map(g => (
+            g.playerId === forPlayerId
+              ? g
+              : { playerId: g.playerId, hasAnswered: true }
+          ));
+          return {
+            playerId: m.playerId,
+            playerName: m.playerName,
+            card: m.card,
+            clue: m.clue,
+            targetValue: null,
+            guesses: safeGuesses,
+            scored: false,
+            pointsWon: 0
+          };
+        }
+
+        // 4) Maîtres pas encore passés : masquer card/clue/target/guesses (pour éviter spoiler)
+        if (isAfterCurrent || currentIdx === null) {
+          return {
+            playerId: m.playerId,
+            playerName: m.playerName,
+            card: null,
+            clue: m.clue ? '…' : null, // on indique juste "a soumis" sans texte
+            hasClueSubmitted: !!m.clue,
+            targetValue: null,
+            guesses: [],
+            scored: false,
+            pointsWon: 0
+          };
+        }
+
+        // Fallback
+        return m;
+      });
+
+      delete game.deck;
+      safeRoom.game = game;
+      return safeRoom;
+    }
+
+    // === Mode séquentiel (solo/teams) : logique existante ===
     const isPsychic = forPlayerId && game.psychicId === forPlayerId;
-    const isRevealing = room.gameState === 'revealing' || room.gameState === 'scoring' || room.gameState === 'finished';
 
     // Masquer la target sauf pour le maître ou pendant le reveal
-    if (!isPsychic && !isRevealing) {
+    if (!isPsychic && !isRevealOrFinished) {
       game.targetValue = null;
     }
 
     // Masquer les guesses des autres joueurs tant qu'on n'est pas en reveal
-    if (!isRevealing) {
-      // Chaque joueur voit uniquement : sa propre guess, et un "hasAnswered" boolean pour les autres.
+    if (!isRevealOrFinished) {
       game.guesses = (game.guesses || []).map(g => {
         if (g.playerId === forPlayerId) {
-          return g; // le joueur voit sa propre réponse
+          return g;
         }
         return { playerId: g.playerId, hasAnswered: true };
       });
     }
 
-    // Ne jamais exposer le deck complet aux clients (seule la carte actuelle est utile)
     delete game.deck;
 
     safeRoom.game = game;

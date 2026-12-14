@@ -78,20 +78,24 @@ describe('GameManager - Démarrage et rounds', () => {
     gameManager.rooms.clear();
   });
 
-  test('Démarrer une partie avec 2 joueurs', () => {
+  test('Démarrer une partie FFA avec 2 joueurs (mode cycle parallèle)', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
 
     const room = gameManager.startGame(roomCode);
 
     expect(room).toBeTruthy();
-    expect(room.gameState).toBe('playing');
+    expect(room.gameState).toBe('collecting');
     expect(room.game).toBeTruthy();
-    expect(room.game.currentRound).toBe(1); // startGame() démarre au round 1
-    expect(room.game.psychicId).toBeTruthy();
-    expect(room.game.currentCard).toBeTruthy();
-    expect(room.game.targetValue).toBeGreaterThanOrEqual(1);
-    expect(room.game.targetValue).toBeLessThanOrEqual(20);
+    expect(room.game.currentCycle).toBe(1);
+    expect(room.game.cycleMasters).toHaveLength(2);
+    // Chaque master a sa carte et sa cible
+    room.game.cycleMasters.forEach(m => {
+      expect(m.card).toBeTruthy();
+      expect(m.targetValue).toBeGreaterThanOrEqual(1);
+      expect(m.targetValue).toBeLessThanOrEqual(20);
+      expect(m.clue).toBeNull();
+    });
   });
 
   test('Impossible de démarrer une partie avec moins de 2 joueurs', () => {
@@ -101,95 +105,115 @@ describe('GameManager - Démarrage et rounds', () => {
     expect(room).toBeNull();
   });
 
-  test('Vérifier qu\'il y a toujours UN SEUL maître par round', () => {
+  test('Chaque joueur reçoit un master distinct au démarrage du cycle', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
     gameManager.joinRoom(roomCode, 'player3', 'Charlie');
 
     const room = gameManager.startGame(roomCode);
 
-    // Vérifier le premier round
-    expect(room.game.psychicId).toBeTruthy();
-    const psychic1 = room.players.find(p => p.id === room.game.psychicId);
-    expect(psychic1).toBeTruthy();
-
-    // Vérifier que les autres joueurs ne sont pas maîtres
-    const otherPlayers = room.players.filter(p => p.id !== room.game.psychicId);
-    expect(otherPlayers).toHaveLength(2);
+    expect(room.game.cycleMasters).toHaveLength(3);
+    const playerIds = new Set(room.game.cycleMasters.map(m => m.playerId));
+    expect(playerIds.size).toBe(3);
   });
 
-  test('Le maître change à chaque round (mode FFA)', () => {
+  test('Quand tous les indices sont soumis, on passe en phase guessing', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
     gameManager.joinRoom(roomCode, 'player3', 'Charlie');
 
     const room = gameManager.startGame(roomCode);
-    const psychic1 = room.game.psychicId;
+    expect(room.gameState).toBe('collecting');
 
-    // Soumettre un indice et des réponses pour passer au round suivant
-    gameManager.submitClue(roomCode, psychic1, 'Test');
-    room.players.filter(p => p.id !== psychic1).forEach(p => {
-      gameManager.submitGuess(roomCode, p.id, 10);
-    });
-    gameManager.revealResult(roomCode);
+    gameManager.submitClue(roomCode, 'player1', 'Indice A');
+    gameManager.submitClue(roomCode, 'player2', 'Indice B');
+    expect(gameManager.getRoom(roomCode).gameState).toBe('collecting');
 
-    const room2 = gameManager.nextRound(roomCode);
-    const psychic2 = room2.game.psychicId;
-
-    // Le maître doit avoir changé
-    expect(psychic2).not.toBe(psychic1);
+    gameManager.submitClue(roomCode, 'player3', 'Indice C');
+    const after = gameManager.getRoom(roomCode);
+    expect(after.gameState).toBe('guessing');
+    expect(after.game.currentMasterIndex).toBe(0);
   });
 
-  test('Passer au round suivant incrémente correctement le compteur', () => {
+  test('Le maître courant ne peut pas deviner sa propre cible', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
 
-    const room = gameManager.startGame(roomCode);
-    expect(room.game.currentRound).toBe(1);
+    gameManager.startGame(roomCode);
+    gameManager.submitClue(roomCode, 'player1', 'A');
+    gameManager.submitClue(roomCode, 'player2', 'B');
+    const room = gameManager.getRoom(roomCode);
+    const currentMaster = room.game.cycleMasters[0];
 
-    const psychic = room.game.psychicId;
-    gameManager.submitClue(roomCode, psychic, 'Test');
-    room.players.filter(p => p.id !== psychic).forEach(p => {
-      gameManager.submitGuess(roomCode, p.id, 10);
-    });
-    gameManager.revealResult(roomCode);
-
-    const room2 = gameManager.nextRound(roomCode);
-    expect(room2.game.currentRound).toBe(2);
+    // Le maître essaie de deviner → null
+    const bad = gameManager.submitGuess(roomCode, currentMaster.playerId, 10);
+    expect(bad).toBeNull();
   });
 
-  test('La partie se termine après le nombre de cycles configuré', () => {
+  test('Après reveal, nextRound passe au maître suivant puis au cycle suivant', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
 
-    // 1 cycle × 2 joueurs = 2 thèmes au total
-    const room = gameManager.startGame(roomCode, { totalRounds: 1 });
-    expect(room.game.totalRounds).toBe(2); // 2 thèmes
-    expect(room.game.totalCycles).toBe(1);
-    expect(room.game.currentRound).toBe(1);
+    // 2 cycles × 2 joueurs = 4 thèmes
+    const room = gameManager.startGame(roomCode, { totalRounds: 2 });
+    expect(room.game.totalCycles).toBe(2);
+    expect(room.game.totalRounds).toBe(4);
 
-    // Jouer le round 1
-    const psychic = room.game.psychicId;
-    gameManager.submitClue(roomCode, psychic, 'Test');
-    gameManager.submitGuess(roomCode, room.players.find(p => p.id !== psychic).id, 10);
+    // Phase 1 collecting
+    gameManager.submitClue(roomCode, 'player1', 'A');
+    gameManager.submitClue(roomCode, 'player2', 'B');
+
+    // Phase 1 guessing : maître 1
+    let game = gameManager.getRoom(roomCode).game;
+    let currentMasterId = game.cycleMasters[game.currentMasterIndex].playerId;
+    const other1 = ['player1', 'player2'].find(id => id !== currentMasterId);
+    gameManager.submitGuess(roomCode, other1, 10);
     gameManager.revealResult(roomCode);
 
-    // Passer au round 2
-    const room1 = gameManager.nextRound(roomCode);
-    expect(room1.gameState).toBe('playing');
-    expect(room1.game.currentRound).toBe(2);
+    // Passer au maître suivant du cycle 1
+    gameManager.nextRound(roomCode);
+    expect(gameManager.getRoom(roomCode).gameState).toBe('guessing');
+    expect(gameManager.getRoom(roomCode).game.currentMasterIndex).toBe(1);
 
-    // Jouer le round 2
-    const psychic1 = room1.game.psychicId;
-    gameManager.submitClue(roomCode, psychic1, 'Test 1');
-    room1.players.filter(p => p.id !== psychic1).forEach(p => {
-      gameManager.submitGuess(roomCode, p.id, 10);
-    });
+    // Faire deviner le 2e maître
+    game = gameManager.getRoom(roomCode).game;
+    currentMasterId = game.cycleMasters[game.currentMasterIndex].playerId;
+    const other2 = ['player1', 'player2'].find(id => id !== currentMasterId);
+    gameManager.submitGuess(roomCode, other2, 10);
     gameManager.revealResult(roomCode);
 
-    // Essayer de passer au round 3 -> partie terminée car totalRounds=2 (2 thèmes)
-    const room2 = gameManager.nextRound(roomCode);
-    expect(room2.gameState).toBe('finished');
+    // Fin du cycle 1 → cycle 2 en collecting
+    gameManager.nextRound(roomCode);
+    const afterCycle = gameManager.getRoom(roomCode);
+    expect(afterCycle.gameState).toBe('collecting');
+    expect(afterCycle.game.currentCycle).toBe(2);
+    expect(afterCycle.game.cycleMasters.every(m => m.clue === null)).toBe(true);
+  });
+
+  test('La partie se termine à la fin du dernier cycle', () => {
+    const { roomCode } = gameManager.createRoom('player1', 'Alice');
+    gameManager.joinRoom(roomCode, 'player2', 'Bob');
+
+    // 1 cycle × 2 joueurs = 2 thèmes
+    gameManager.startGame(roomCode, { totalRounds: 1 });
+    gameManager.submitClue(roomCode, 'player1', 'A');
+    gameManager.submitClue(roomCode, 'player2', 'B');
+
+    // Révéler le maître 1
+    let game = gameManager.getRoom(roomCode).game;
+    let currentMasterId = game.cycleMasters[game.currentMasterIndex].playerId;
+    gameManager.submitGuess(roomCode, ['player1', 'player2'].find(id => id !== currentMasterId), 10);
+    gameManager.revealResult(roomCode);
+    gameManager.nextRound(roomCode); // → maître 2
+
+    // Révéler le maître 2
+    game = gameManager.getRoom(roomCode).game;
+    currentMasterId = game.cycleMasters[game.currentMasterIndex].playerId;
+    gameManager.submitGuess(roomCode, ['player1', 'player2'].find(id => id !== currentMasterId), 10);
+    gameManager.revealResult(roomCode);
+    gameManager.nextRound(roomCode); // → fin
+
+    expect(gameManager.getRoom(roomCode).gameState).toBe('finished');
   });
 });
 
@@ -198,81 +222,85 @@ describe('GameManager - Soumission d\'indices et réponses', () => {
     gameManager.rooms.clear();
   });
 
-  test('Le maître peut soumettre un indice', () => {
+  test('Chaque joueur soumet son propre indice en phase collecting', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
 
-    const room = gameManager.startGame(roomCode);
-    const psychic = room.game.psychicId;
+    gameManager.startGame(roomCode);
 
-    const updatedRoom = gameManager.submitClue(roomCode, psychic, 'Mon indice');
+    const r1 = gameManager.submitClue(roomCode, 'player1', 'Mon indice A');
+    expect(r1).toBeTruthy();
+    const alice = r1.game.cycleMasters.find(m => m.playerId === 'player1');
+    expect(alice.clue).toBe('Mon indice A');
+    expect(r1.gameState).toBe('collecting'); // Bob n'a pas encore soumis
 
-    expect(updatedRoom).toBeTruthy();
-    expect(updatedRoom.game.clue).toBe('Mon indice');
+    const r2 = gameManager.submitClue(roomCode, 'player2', 'Indice B');
+    expect(r2.gameState).toBe('guessing');
   });
 
-  test('Seul le maître peut soumettre un indice', () => {
+  test('Un joueur hors de la room ne peut pas soumettre un indice', () => {
+    const { roomCode } = gameManager.createRoom('player1', 'Alice');
+    gameManager.joinRoom(roomCode, 'player2', 'Bob');
+    gameManager.startGame(roomCode);
+
+    const bad = gameManager.submitClue(roomCode, 'player42', 'Intrus');
+    expect(bad).toBeNull();
+  });
+
+  test('Les joueurs peuvent soumettre des réponses pour le maître courant', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
 
-    const room = gameManager.startGame(roomCode);
-    const nonPsychic = room.players.find(p => p.id !== room.game.psychicId);
+    gameManager.startGame(roomCode);
+    gameManager.submitClue(roomCode, 'player1', 'A');
+    gameManager.submitClue(roomCode, 'player2', 'B');
 
-    const updatedRoom = gameManager.submitClue(roomCode, nonPsychic.id, 'Mon indice');
+    const game = gameManager.getRoom(roomCode).game;
+    const currentMaster = game.cycleMasters[game.currentMasterIndex];
+    const guesser = ['player1', 'player2'].find(id => id !== currentMaster.playerId);
 
-    expect(updatedRoom).toBeNull();
+    const updated = gameManager.submitGuess(roomCode, guesser, 15);
+    expect(updated).toBeTruthy();
+    const refreshed = updated.game.cycleMasters[updated.game.currentMasterIndex];
+    expect(refreshed.guesses).toHaveLength(1);
+    expect(refreshed.guesses[0].playerId).toBe(guesser);
+    expect(refreshed.guesses[0].guessValue).toBe(15);
   });
 
-  test('Les joueurs peuvent soumettre des réponses', () => {
+  test('Le maître courant ne peut pas deviner sa cible', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
 
-    const room = gameManager.startGame(roomCode);
-    const psychic = room.game.psychicId;
-    const player = room.players.find(p => p.id !== psychic);
+    gameManager.startGame(roomCode);
+    gameManager.submitClue(roomCode, 'player1', 'A');
+    gameManager.submitClue(roomCode, 'player2', 'B');
 
-    gameManager.submitClue(roomCode, psychic, 'Test');
+    const game = gameManager.getRoom(roomCode).game;
+    const currentMaster = game.cycleMasters[game.currentMasterIndex];
 
-    const updatedRoom = gameManager.submitGuess(roomCode, player.id, 15);
-
-    expect(updatedRoom).toBeTruthy();
-    expect(updatedRoom.game.guesses).toHaveLength(1);
-    expect(updatedRoom.game.guesses[0].playerId).toBe(player.id);
-    expect(updatedRoom.game.guesses[0].guessValue).toBe(15);
+    const bad = gameManager.submitGuess(roomCode, currentMaster.playerId, 15);
+    expect(bad).toBeNull();
   });
 
-  test('Le maître ne peut pas soumettre de réponse', () => {
-    const { roomCode } = gameManager.createRoom('player1', 'Alice');
-    gameManager.joinRoom(roomCode, 'player2', 'Bob');
-
-    const room = gameManager.startGame(roomCode);
-    const psychic = room.game.psychicId;
-
-    gameManager.submitClue(roomCode, psychic, 'Test');
-
-    const updatedRoom = gameManager.submitGuess(roomCode, psychic, 15);
-
-    expect(updatedRoom).toBeNull();
-  });
-
-  test('Tous les joueurs répondent -> passage automatique en révélation', () => {
+  test('Tous les joueurs répondent → passage auto en revealing', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
     gameManager.joinRoom(roomCode, 'player3', 'Charlie');
 
-    const room = gameManager.startGame(roomCode);
-    const psychic = room.game.psychicId;
-    const players = room.players.filter(p => p.id !== psychic);
+    gameManager.startGame(roomCode);
+    gameManager.submitClue(roomCode, 'player1', 'A');
+    gameManager.submitClue(roomCode, 'player2', 'B');
+    gameManager.submitClue(roomCode, 'player3', 'C');
 
-    gameManager.submitClue(roomCode, psychic, 'Test');
+    const game = gameManager.getRoom(roomCode).game;
+    const currentMaster = game.cycleMasters[game.currentMasterIndex];
+    const others = ['player1', 'player2', 'player3'].filter(id => id !== currentMaster.playerId);
 
-    // Premier joueur répond
-    let updatedRoom = gameManager.submitGuess(roomCode, players[0].id, 10);
-    expect(updatedRoom.gameState).toBe('playing'); // Pas encore tous répondu
+    let room = gameManager.submitGuess(roomCode, others[0], 10);
+    expect(room.gameState).toBe('guessing'); // il manque le 2e
 
-    // Deuxième joueur répond
-    updatedRoom = gameManager.submitGuess(roomCode, players[1].id, 12);
-    expect(updatedRoom.gameState).toBe('revealing'); // Tous ont répondu
+    room = gameManager.submitGuess(roomCode, others[1], 12);
+    expect(room.gameState).toBe('revealing');
   });
 });
 
@@ -299,30 +327,30 @@ describe('GameManager - Calcul des scores', () => {
     expect(z4).toBe('white');
   });
 
-  test('Révéler le résultat et calculer les scores (mode FFA)', () => {
+  test('Révéler le résultat et calculer les scores (mode FFA cycle parallèle)', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
 
-    const room = gameManager.startGame(roomCode);
-    const psychic = room.game.psychicId;
-    const player = room.players.find(p => p.id !== psychic);
+    gameManager.startGame(roomCode);
+    gameManager.submitClue(roomCode, 'player1', 'A');
+    gameManager.submitClue(roomCode, 'player2', 'B');
 
-    gameManager.submitClue(roomCode, psychic, 'Test');
+    const game = gameManager.getRoom(roomCode).game;
+    const currentMaster = game.cycleMasters[game.currentMasterIndex];
+    const guesser = ['player1', 'player2'].find(id => id !== currentMaster.playerId);
 
     // Forcer une cible connue pour le test
-    room.game.targetValue = 10;
-
-    gameManager.submitGuess(roomCode, player.id, 10); // Réponse parfaite
+    currentMaster.targetValue = 10;
+    gameManager.submitGuess(roomCode, guesser, 10); // Réponse parfaite
 
     const { result } = gameManager.revealResult(roomCode);
 
     expect(result.targetValue).toBe(10);
     expect(result.guesses).toHaveLength(1);
-    expect(result.guesses[0].points).toBe(4); // Score parfait
+    expect(result.guesses[0].points).toBe(4);
     expect(result.guesses[0].zone).toBe('green');
 
-    // Vérifier que les scores sont mis à jour
-    const updatedPlayer = room.players.find(p => p.id === player.id);
+    const updatedPlayer = gameManager.getRoom(roomCode).players.find(p => p.id === guesser);
     expect(updatedPlayer.score).toBe(4);
   });
 });
@@ -460,13 +488,13 @@ describe('GameManager - Reconnexion et join en cours', () => {
     gameManager.rooms.clear();
   });
 
-  test('Rejoindre une partie déjà en cours', () => {
+  test('Rejoindre une partie déjà en cours (mode FFA parallèle)', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
     gameManager.startGame(roomCode);
 
     const room = gameManager.getRoom(roomCode);
-    expect(room.gameState).toBe('playing');
+    expect(room.gameState).toBe('collecting');
 
     // Un nouveau joueur doit pouvoir rejoindre même en cours
     const joinedRoom = gameManager.joinRoom(roomCode, 'player3', 'Charlie');
@@ -480,47 +508,39 @@ describe('GameManager - Reconnexion et join en cours', () => {
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
     gameManager.joinRoom(roomCode, 'player3', 'Charlie');
 
-    gameManager.startGame(roomCode); // Démarre automatiquement le round 1
+    gameManager.startGame(roomCode);
 
+    // Collecting : tous soumettent leur indice
+    gameManager.submitClue(roomCode, 'player1', 'A');
+    gameManager.submitClue(roomCode, 'player2', 'B');
+    gameManager.submitClue(roomCode, 'player3', 'C');
+
+    // Guessing : les 2 autres devinent près de la cible du maître courant
+    let game = gameManager.getRoom(roomCode).game;
+    const currentMaster = game.cycleMasters[game.currentMasterIndex];
+    const target = currentMaster.targetValue;
+    const guessers = ['player1', 'player2', 'player3'].filter(id => id !== currentMaster.playerId);
+    gameManager.submitGuess(roomCode, guessers[0], target); // Score parfait
+    gameManager.submitGuess(roomCode, guessers[1], target); // Score parfait
+
+    gameManager.revealResult(roomCode);
+    const testPlayerId = guessers[0];
     let room = gameManager.getRoom(roomCode);
-    const psychic = room.game.psychicId;
-    const targetValue = room.game.targetValue;
-
-    gameManager.submitClue(roomCode, psychic, 'Test');
-
-    // En mode FFA, tous les joueurs non-psychiques doivent répondre
-    const nonPsychicPlayers = room.players.filter(p => p.id !== psychic);
-    const testPlayer = nonPsychicPlayers[0];
-    // Deviner près de la cible pour garantir des points
-    gameManager.submitGuess(roomCode, testPlayer.id, targetValue + 1);
-    // Faire répondre l'autre joueur pour déclencher la révélation
-    gameManager.submitGuess(roomCode, nonPsychicPlayers[1].id, targetValue + 2);
-
-    const result = gameManager.revealResult(roomCode);
-    room = gameManager.getRoom(roomCode);
-
-    // Vérifier que le joueur a un score
-    const playerBefore = room.players.find(p => p.id === testPlayer.id);
+    const playerBefore = room.players.find(p => p.id === testPlayerId);
     expect(playerBefore.score).toBeGreaterThan(0);
     const scoreBefore = playerBefore.score;
 
-    // Marquer le joueur comme déconnecté (simule un leave en cours de partie)
-    gameManager.markPlayerDisconnected(roomCode, testPlayer.id);
+    // Déconnexion + reconnexion sous le même nom
+    gameManager.markPlayerDisconnected(roomCode, testPlayerId);
     room = gameManager.getRoom(roomCode);
+    const disc = room.players.find(p => p.name === playerBefore.name);
+    expect(disc.disconnected).toBe(true);
 
-    const disconnectedPlayer = room.players.find(p => p.name === playerBefore.name);
-    expect(disconnectedPlayer.disconnected).toBe(true);
-
-    // Le joueur rejoint avec un nouveau socket ID mais le même nom
-    const rejoinedRoom = gameManager.joinRoom(roomCode, 'player2_new_socket', playerBefore.name);
-    expect(rejoinedRoom).toBeTruthy();
-
-    // Vérifier que c'est bien le même joueur reconnecté
-    const playerAfter = rejoinedRoom.players.find(p => p.name === playerBefore.name);
-    expect(playerAfter).toBeTruthy();
-    expect(playerAfter.disconnected).toBe(false);
-    expect(playerAfter.score).toBe(scoreBefore); // Score préservé
-    expect(playerAfter.id).toBe('player2_new_socket'); // Nouveau socket ID
+    const rejoined = gameManager.joinRoom(roomCode, 'new_socket_id', playerBefore.name);
+    const after = rejoined.players.find(p => p.name === playerBefore.name);
+    expect(after.disconnected).toBe(false);
+    expect(after.score).toBe(scoreBefore);
+    expect(after.id).toBe('new_socket_id');
   });
 
   test('Quitter en phase waiting supprime le joueur définitivement', () => {
@@ -552,59 +572,67 @@ describe('GameManager - Sanitization des données sensibles', () => {
     gameManager.rooms.clear();
   });
 
-  test('La cible est masquée pour les non-maîtres pendant la phase playing', () => {
+  test('La cible d\'un autre maître est masquée pendant la phase collecting', () => {
     const { roomCode } = gameManager.createRoom('p1', 'Alice');
     gameManager.joinRoom(roomCode, 'p2', 'Bob');
-    const room = gameManager.startGame(roomCode);
+    gameManager.startGame(roomCode);
 
-    const psychicId = room.game.psychicId;
-    const otherId = room.players.find(p => p.id !== psychicId).id;
+    const forAlice = gameManager.getSanitizedRoom(roomCode, 'p1');
+    const aliceMaster = forAlice.game.cycleMasters.find(m => m.playerId === 'p1');
+    const bobMaster = forAlice.game.cycleMasters.find(m => m.playerId === 'p2');
 
-    const forPsychic = gameManager.getSanitizedRoom(roomCode, psychicId);
-    const forOther = gameManager.getSanitizedRoom(roomCode, otherId);
-
-    expect(forPsychic.game.targetValue).toBe(room.game.targetValue);
-    expect(forOther.game.targetValue).toBeNull();
+    // Alice voit sa propre cible mais pas celle de Bob
+    expect(aliceMaster.targetValue).toBeGreaterThanOrEqual(1);
+    expect(bobMaster.targetValue).toBeNull();
   });
 
-  test('Les guesses des autres sont masquées pendant la phase playing', () => {
+  test('Les guesses pour le maître courant sont anonymisées pour les autres', () => {
     const { roomCode } = gameManager.createRoom('p1', 'Alice');
     gameManager.joinRoom(roomCode, 'p2', 'Bob');
     gameManager.joinRoom(roomCode, 'p3', 'Charlie');
-    const room = gameManager.startGame(roomCode);
+    gameManager.startGame(roomCode);
 
-    const psychicId = room.game.psychicId;
-    gameManager.submitClue(roomCode, psychicId, 'indice');
-    const nonPsychics = room.players.filter(p => p.id !== psychicId);
-    gameManager.submitGuess(roomCode, nonPsychics[0].id, 7);
+    gameManager.submitClue(roomCode, 'p1', 'A');
+    gameManager.submitClue(roomCode, 'p2', 'B');
+    gameManager.submitClue(roomCode, 'p3', 'C');
 
-    const forOther = gameManager.getSanitizedRoom(roomCode, nonPsychics[1].id);
-    const forSelf = gameManager.getSanitizedRoom(roomCode, nonPsychics[0].id);
+    const game = gameManager.getRoom(roomCode).game;
+    const currentMaster = game.cycleMasters[game.currentMasterIndex];
+    const guessers = ['p1', 'p2', 'p3'].filter(id => id !== currentMaster.playerId);
+    gameManager.submitGuess(roomCode, guessers[0], 7);
 
-    // L'autre voit juste que quelqu'un a validé, pas la valeur
-    const otherView = forOther.game.guesses.find(g => g.playerId === nonPsychics[0].id);
+    const forOther = gameManager.getSanitizedRoom(roomCode, guessers[1]);
+    const curForOther = forOther.game.cycleMasters[game.currentMasterIndex];
+    const otherView = curForOther.guesses.find(g => g.playerId === guessers[0]);
     expect(otherView.hasAnswered).toBe(true);
     expect(otherView.guessValue).toBeUndefined();
 
-    // Le joueur voit sa propre réponse
-    const selfView = forSelf.game.guesses.find(g => g.playerId === nonPsychics[0].id);
+    // Le joueur voit sa propre guess
+    const forSelf = gameManager.getSanitizedRoom(roomCode, guessers[0]);
+    const curForSelf = forSelf.game.cycleMasters[game.currentMasterIndex];
+    const selfView = curForSelf.guesses.find(g => g.playerId === guessers[0]);
     expect(selfView.guessValue).toBe(7);
   });
 
-  test('Les guesses sont visibles pour tous pendant le reveal', () => {
+  test('Après le reveal, les scores et la cible du maître courant sont visibles pour tous', () => {
     const { roomCode } = gameManager.createRoom('p1', 'Alice');
     gameManager.joinRoom(roomCode, 'p2', 'Bob');
-    const room = gameManager.startGame(roomCode);
-    const psychicId = room.game.psychicId;
-    const otherId = room.players.find(p => p.id !== psychicId).id;
+    gameManager.startGame(roomCode);
 
-    gameManager.submitClue(roomCode, psychicId, 'indice');
-    gameManager.submitGuess(roomCode, otherId, 12);
+    gameManager.submitClue(roomCode, 'p1', 'A');
+    gameManager.submitClue(roomCode, 'p2', 'B');
+
+    const game = gameManager.getRoom(roomCode).game;
+    const currentMaster = game.cycleMasters[game.currentMasterIndex];
+    const guesser = ['p1', 'p2'].find(id => id !== currentMaster.playerId);
+    gameManager.submitGuess(roomCode, guesser, 10);
     gameManager.revealResult(roomCode);
 
-    const forPsychic = gameManager.getSanitizedRoom(roomCode, psychicId);
-    expect(forPsychic.game.targetValue).toBe(room.game.targetValue);
-    expect(forPsychic.game.guesses[0].guessValue).toBe(12);
+    const forGuesser = gameManager.getSanitizedRoom(roomCode, guesser);
+    const revealedMaster = forGuesser.game.cycleMasters[game.currentMasterIndex];
+    expect(revealedMaster.scored).toBe(true);
+    expect(revealedMaster.targetValue).not.toBeNull();
+    expect(revealedMaster.guesses[0].guessValue).toBe(10);
   });
 
   test('Le deck complet n\'est jamais exposé', () => {
@@ -614,7 +642,7 @@ describe('GameManager - Sanitization des données sensibles', () => {
 
     const sanitized = gameManager.getSanitizedRoom(roomCode, 'p1');
     expect(sanitized.game.deck).toBeUndefined();
-    expect(sanitized.game.currentCard).toBeDefined();
+    expect(sanitized.game.cycleMasters).toBeDefined();
   });
 });
 
@@ -640,23 +668,8 @@ describe('GameManager - Cycles et ordre des maîtres', () => {
     gameManager.joinRoom(roomCode, 'p3', 'Charlie');
 
     const room = gameManager.startGame(roomCode, { totalRounds: 1 });
-    const seenPsychics = new Set();
-    seenPsychics.add(room.game.psychicId);
-
-    // Simuler la fin des 3 thèmes du cycle
-    for (let i = 0; i < 2; i++) {
-      const psychicId = gameManager.getRoom(roomCode).game.psychicId;
-      gameManager.submitClue(roomCode, psychicId, 'x');
-      gameManager.getRoom(roomCode).players
-        .filter(p => p.id !== psychicId)
-        .forEach(p => gameManager.submitGuess(roomCode, p.id, 10));
-      gameManager.revealResult(roomCode);
-      const next = gameManager.nextRound(roomCode);
-      if (next.gameState === 'playing') {
-        seenPsychics.add(next.game.psychicId);
-      }
-    }
-
-    expect(seenPsychics.size).toBe(3); // 3 joueurs différents ont été maîtres
+    const masterIds = new Set(room.game.cycleMasters.map(m => m.playerId));
+    expect(masterIds.size).toBe(3); // 3 joueurs distincts
+    expect(room.game.cycleMasters).toHaveLength(3);
   });
 });
