@@ -26,9 +26,9 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
   const timeoutRef = useRef(null); // Ref pour le timeout de progression auto
 
   const game = currentRoom?.game;
-  const currentPlayer = currentRoom?.players.find(p => p.name === playerName);
+  const currentPlayer = currentRoom?.players?.find(p => p.name === playerName);
   const isPsychic = currentPlayer?.id === game?.psychicId;
-  const psychicPlayer = currentRoom?.players.find(p => p.id === game?.psychicId);
+  const psychicPlayer = currentRoom?.players?.find(p => p.id === game?.psychicId);
   const gameMode = currentRoom?.settings?.gameMode || 'ffa';
   const isTeamsMode = gameMode === 'teams';
   const isSoloMode = gameMode === 'solo';

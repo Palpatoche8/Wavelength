@@ -1278,7 +1278,13 @@ class GameManager {
       if (!socket) return;
 
       const sanitized = this.getSanitizedRoom(roomCode, player.id);
-      socket.emit(eventName, { ...extraPayload, room: sanitized });
+      // 'room-updated' historique = payload = room directement (compat frontend).
+      // Les autres events = payload wrappée {room, ...extraPayload} comme avant.
+      if (eventName === 'room-updated') {
+        socket.emit(eventName, sanitized);
+      } else {
+        socket.emit(eventName, { ...extraPayload, room: sanitized });
+      }
     });
   }
 }
