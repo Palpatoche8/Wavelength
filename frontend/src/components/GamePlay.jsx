@@ -63,7 +63,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
 
   // Carte à afficher au centre
   const displayedCard = isParallelCycleMode
-    ? (isCollectingPhase ? myMasterInfo?.card : currentCycleMaster?.card)
+    ? (isCollectingPhase ? myMaster?.card : currentCycleMaster?.card)
     : game?.currentCard;
 
   // Indice à afficher (en phase guessing/reveal pour FFA)
@@ -73,7 +73,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
 
   // Cible à afficher au maître
   const displayedTarget = isParallelCycleMode
-    ? (isCollectingPhase ? myMasterInfo?.targetValue : currentCycleMaster?.targetValue)
+    ? (isCollectingPhase ? myMaster?.targetValue : currentCycleMaster?.targetValue)
     : (targetValue ?? game?.targetValue);
 
   // Guesses à afficher (pour "N/M ont validé" ou reveal)
@@ -201,16 +201,19 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
       setMyMasterInfo({ card, targetValue });
     };
 
-    const handleMasterRevealStart = () => {
-      // Nouveau maître révélé : reset l'état de guess pour les joueurs
+    const handleMasterRevealStart = ({ room: updatedRoom } = {}) => {
+      // Mettre à jour la room pour que currentMasterIndex change partout
+      if (updatedRoom) setCurrentRoom(updatedRoom);
+      // Reset de l'état de guess pour les joueurs
       setHasSubmitted(false);
       setDialValue(10);
       setShowResult(false);
       setLastResult(null);
     };
 
-    const handleCycleStarted = () => {
+    const handleCycleStarted = ({ room: updatedRoom } = {}) => {
       // Nouveau cycle : reset tout et attente de 'your-master-info'
+      if (updatedRoom) setCurrentRoom(updatedRoom);
       setHasSubmitted(false);
       setClueText('');
       setDialValue(10);

@@ -386,13 +386,14 @@ export function setupSocketHandlers(io) {
     const announceNewRound = (roomCode, room) => {
       // Mode FFA parallèle : annoncer selon la nouvelle phase
       if (room.game && room.game.cycleMasters) {
+        // D'abord un room-updated pour que tous les clients aient la bonne vue
+        gameManager.emitSanitizedRoom(io, roomCode, 'room-updated');
+
         if (room.gameState === 'guessing') {
-          // Maître suivant du cycle : annonce + redistribuer les cibles privées
           gameManager.emitSanitizedRoom(io, roomCode, 'master-reveal-start', {
             currentMasterIndex: room.game.currentMasterIndex
           });
         } else if (room.gameState === 'collecting') {
-          // Nouveau cycle : re-envoyer à chaque maître son card/target
           gameManager.emitSanitizedRoom(io, roomCode, 'cycle-started', {
             currentCycle: room.game.currentCycle
           });
