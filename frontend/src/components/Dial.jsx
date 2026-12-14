@@ -199,8 +199,8 @@ function Dial({
                     return (
                       <path
                         d={`M 192 192 L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`}
-                        fill="rgba(249, 115, 22, 0.65)"
-                        stroke="rgba(249, 115, 22, 0.85)"
+                        fill="var(--zone-orange, rgba(249, 115, 22, 0.65))"
+                        stroke="var(--zone-orange, rgba(249, 115, 22, 0.85))"
                         strokeWidth="3"
                       />
                     );
@@ -224,8 +224,8 @@ function Dial({
                     return (
                       <path
                         d={`M 192 192 L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`}
-                        fill="rgba(234, 179, 8, 0.7)"
-                        stroke="rgba(234, 179, 8, 0.9)"
+                        fill="var(--zone-yellow, rgba(234, 179, 8, 0.7))"
+                        stroke="var(--zone-yellow, rgba(234, 179, 8, 0.9))"
                         strokeWidth="3"
                       />
                     );
@@ -248,8 +248,8 @@ function Dial({
                     return (
                       <path
                         d={`M 192 192 L ${x1} ${y1} A ${radius} ${radius} 0 0 1 ${x2} ${y2} Z`}
-                        fill="rgba(34, 197, 94, 0.8)"
-                        stroke="rgba(34, 197, 94, 1)"
+                        fill="var(--zone-green, rgba(34, 197, 94, 0.8))"
+                        stroke="var(--zone-green, rgba(34, 197, 94, 1))"
                         strokeWidth="3"
                       />
                     );

@@ -3,6 +3,11 @@ import { io } from 'socket.io-client';
 import HomePage from './components/HomePage';
 import GameRoom from './components/GameRoom';
 import GamePlay from './components/GamePlay';
+import AudioControls from './components/ui/AudioControls';
+import ThemePicker from './components/ui/ThemePicker';
+import useSound from './hooks/useSound';
+import useMusic from './hooks/useMusic';
+import useTheme from './hooks/useTheme';
 
 // URL du serveur backend - utilise VITE_BACKEND_URL en production ou localhost en dev
 const SOCKET_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:3000';
@@ -12,6 +17,26 @@ function App() {
   const [currentRoom, setCurrentRoom] = useState(null);
   const [playerName, setPlayerName] = useState('');
   const [connectionStatus, setConnectionStatus] = useState('disconnected');
+
+  // Audio + thème (globaux)
+  const sound = useSound();
+  const music = useMusic();
+  useTheme(); // applique data-theme sur <html>
+
+  // Démarrer la musique dès qu'une interaction utilisateur a eu lieu (geste requis par les navigateurs)
+  useEffect(() => {
+    const kick = () => {
+      if (!music.muted) music.start();
+      window.removeEventListener('pointerdown', kick);
+      window.removeEventListener('keydown', kick);
+    };
+    window.addEventListener('pointerdown', kick);
+    window.addEventListener('keydown', kick);
+    return () => {
+      window.removeEventListener('pointerdown', kick);
+      window.removeEventListener('keydown', kick);
+    };
+  }, [music]);
 
   // Initialiser la connexion Socket.IO au montage du composant
   useEffect(() => {
@@ -125,10 +150,14 @@ function App() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
-      {/* Indicateur de connexion */}
-      <div className="fixed top-4 right-4">
-        <div className={`px-4 py-2 rounded-full text-sm font-medium flex items-center gap-2 ${
+    <div className="min-h-screen">
+      {/* Contrôles flottants : thème + audio */}
+      <ThemePicker />
+      <AudioControls sound={sound} music={music} />
+
+      {/* Indicateur de connexion (déplacé en haut à gauche pour libérer la droite) */}
+      <div className="fixed top-4 left-4 z-30">
+        <div className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 shadow-lg ${
           connectionStatus === 'connected'
             ? 'bg-green-100 text-green-800'
             : connectionStatus === 'error'

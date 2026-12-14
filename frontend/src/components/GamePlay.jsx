@@ -6,8 +6,10 @@ import ProgressBar from './ui/ProgressBar';
 import ConfettiEffect from './ui/ConfettiEffect';
 import ScorePulse from './ui/ScorePulse';
 import Chat from './Chat';
+import FinishedScreen from './FinishedScreen';
 import useTimer from '../hooks/useTimer';
 import useHaptic from '../hooks/useHaptic';
+import useSound from '../hooks/useSound';
 
 /**
  * Composant principal du jeu en cours
@@ -111,6 +113,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
 
   // Hook pour feedback haptique
   const { feedback: haptic } = useHaptic();
+  const sound = useSound();
 
   // Écouter les mises à jour du jeu
   useEffect(() => {
@@ -149,10 +152,13 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
       if (result.zone === 'green') {
         setTriggerConfetti(prev => prev + 1);
         haptic.success();
+        sound.playSuccess();
       } else if (result.zone === 'yellow' || result.zone === 'orange') {
         haptic.medium();
+        sound.playValidate();
       } else {
         haptic.error();
+        sound.playError();
       }
     };
 
@@ -169,6 +175,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
 
     const handleGameFinished = ({ room: updatedRoom }) => {
       setCurrentRoom(updatedRoom);
+      sound.playFinish();
     };
 
     const handleGameReset = ({ room: updatedRoom }) => {
@@ -209,6 +216,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
       setDialValue(10);
       setShowResult(false);
       setLastResult(null);
+      sound.playReveal();
     };
 
     const handleCycleStarted = ({ room: updatedRoom } = {}) => {
@@ -279,6 +287,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
       roomCode: currentRoom.code,
       value: dialValue
     });
+    sound.playValidate();
     setHasSubmitted(true); // Marquer comme soumis
   };
 
@@ -391,7 +400,23 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
 
   // Affichage selon l'état du jeu
   if (currentRoom.gameState === 'finished') {
-    // Partie terminée - affichage des scores finaux
+    // Nouvel écran de fin unifié (podium + stats + récap + boutons)
+    // Utilisé pour tous les modes maintenant.
+    const handleReplay = () => {
+      socket.emit('reset-game', { roomCode: currentRoom.code });
+    };
+    return (
+      <FinishedScreen
+        room={currentRoom}
+        playerName={playerName}
+        onReplay={handleReplay}
+        onLeave={onLeaveRoom}
+      />
+    );
+  }
+
+  if (false && currentRoom.gameState === 'finished') {
+    // Partie terminée - affichage des scores finaux (ancien, désactivé)
     if (isTeamsMode) {
       // Mode par équipe : afficher les scores des équipes
       const blueScore = currentRoom.teams?.blue?.score || 0;
@@ -549,7 +574,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
   return (
     <div className="min-h-screen relative overflow-hidden p-2">
       {/* Fond dégradé animé adouci */}
-      <div className="absolute inset-0 bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500">
+      <div className="absolute inset-0 themed-bg">
         <div className="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGRlZnM+PHBhdHRlcm4gaWQ9ImdyaWQiIHdpZHRoPSI2MCIgaGVpZ2h0PSI2MCIgcGF0dGVyblVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHBhdGggZD0iTSAxMCAwIEwgMCAwIDAgMTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0id2hpdGUiIHN0cm9rZS1vcGFjaXR5PSIwLjA1IiBzdHJva2Utd2lkdGg9IjEiLz48L3BhdHRlcm4+PC9kZWZzPjxyZWN0IHdpZHRoPSIxMDAlIiBoZWlnaHQ9IjEwMCUiIGZpbGw9InVybCgjZ3JpZCkiLz48L3N2Zz4=')] opacity-50"></div>
         <motion.div
           className="absolute top-20 right-20 w-96 h-96 bg-blue-400/20 rounded-full blur-3xl"
