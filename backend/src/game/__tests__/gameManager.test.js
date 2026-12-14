@@ -158,12 +158,14 @@ describe('GameManager - Démarrage et rounds', () => {
     expect(room2.game.currentRound).toBe(2);
   });
 
-  test('La partie se termine après le nombre de rounds configuré', () => {
+  test('La partie se termine après le nombre de cycles configuré', () => {
     const { roomCode } = gameManager.createRoom('player1', 'Alice');
     gameManager.joinRoom(roomCode, 'player2', 'Bob');
 
-    const room = gameManager.startGame(roomCode, { totalRounds: 2 });
-    expect(room.game.totalRounds).toBe(2);
+    // 1 cycle × 2 joueurs = 2 thèmes au total
+    const room = gameManager.startGame(roomCode, { totalRounds: 1 });
+    expect(room.game.totalRounds).toBe(2); // 2 thèmes
+    expect(room.game.totalCycles).toBe(1);
     expect(room.game.currentRound).toBe(1);
 
     // Jouer le round 1
@@ -185,7 +187,7 @@ describe('GameManager - Démarrage et rounds', () => {
     });
     gameManager.revealResult(roomCode);
 
-    // Essayer de passer au round 3 -> partie terminée car totalRounds=2
+    // Essayer de passer au round 3 -> partie terminée car totalRounds=2 (2 thèmes)
     const room2 = gameManager.nextRound(roomCode);
     expect(room2.gameState).toBe('finished');
   });
@@ -542,5 +544,119 @@ describe('GameManager - Reconnexion et join en cours', () => {
     const newBob = rejoinedRoom.players.find(p => p.name === 'Bob');
     expect(newBob).toBeTruthy();
     expect(newBob.score).toBe(0); // Nouveau joueur, score à 0
+  });
+});
+
+describe('GameManager - Sanitization des données sensibles', () => {
+  beforeEach(() => {
+    gameManager.rooms.clear();
+  });
+
+  test('La cible est masquée pour les non-maîtres pendant la phase playing', () => {
+    const { roomCode } = gameManager.createRoom('p1', 'Alice');
+    gameManager.joinRoom(roomCode, 'p2', 'Bob');
+    const room = gameManager.startGame(roomCode);
+
+    const psychicId = room.game.psychicId;
+    const otherId = room.players.find(p => p.id !== psychicId).id;
+
+    const forPsychic = gameManager.getSanitizedRoom(roomCode, psychicId);
+    const forOther = gameManager.getSanitizedRoom(roomCode, otherId);
+
+    expect(forPsychic.game.targetValue).toBe(room.game.targetValue);
+    expect(forOther.game.targetValue).toBeNull();
+  });
+
+  test('Les guesses des autres sont masquées pendant la phase playing', () => {
+    const { roomCode } = gameManager.createRoom('p1', 'Alice');
+    gameManager.joinRoom(roomCode, 'p2', 'Bob');
+    gameManager.joinRoom(roomCode, 'p3', 'Charlie');
+    const room = gameManager.startGame(roomCode);
+
+    const psychicId = room.game.psychicId;
+    gameManager.submitClue(roomCode, psychicId, 'indice');
+    const nonPsychics = room.players.filter(p => p.id !== psychicId);
+    gameManager.submitGuess(roomCode, nonPsychics[0].id, 7);
+
+    const forOther = gameManager.getSanitizedRoom(roomCode, nonPsychics[1].id);
+    const forSelf = gameManager.getSanitizedRoom(roomCode, nonPsychics[0].id);
+
+    // L'autre voit juste que quelqu'un a validé, pas la valeur
+    const otherView = forOther.game.guesses.find(g => g.playerId === nonPsychics[0].id);
+    expect(otherView.hasAnswered).toBe(true);
+    expect(otherView.guessValue).toBeUndefined();
+
+    // Le joueur voit sa propre réponse
+    const selfView = forSelf.game.guesses.find(g => g.playerId === nonPsychics[0].id);
+    expect(selfView.guessValue).toBe(7);
+  });
+
+  test('Les guesses sont visibles pour tous pendant le reveal', () => {
+    const { roomCode } = gameManager.createRoom('p1', 'Alice');
+    gameManager.joinRoom(roomCode, 'p2', 'Bob');
+    const room = gameManager.startGame(roomCode);
+    const psychicId = room.game.psychicId;
+    const otherId = room.players.find(p => p.id !== psychicId).id;
+
+    gameManager.submitClue(roomCode, psychicId, 'indice');
+    gameManager.submitGuess(roomCode, otherId, 12);
+    gameManager.revealResult(roomCode);
+
+    const forPsychic = gameManager.getSanitizedRoom(roomCode, psychicId);
+    expect(forPsychic.game.targetValue).toBe(room.game.targetValue);
+    expect(forPsychic.game.guesses[0].guessValue).toBe(12);
+  });
+
+  test('Le deck complet n\'est jamais exposé', () => {
+    const { roomCode } = gameManager.createRoom('p1', 'Alice');
+    gameManager.joinRoom(roomCode, 'p2', 'Bob');
+    gameManager.startGame(roomCode);
+
+    const sanitized = gameManager.getSanitizedRoom(roomCode, 'p1');
+    expect(sanitized.game.deck).toBeUndefined();
+    expect(sanitized.game.currentCard).toBeDefined();
+  });
+});
+
+describe('GameManager - Cycles et ordre des maîtres', () => {
+  beforeEach(() => {
+    gameManager.rooms.clear();
+  });
+
+  test('totalRounds définit le nombre de cycles, totalThemes = cycles × joueurs', () => {
+    const { roomCode } = gameManager.createRoom('p1', 'Alice');
+    gameManager.joinRoom(roomCode, 'p2', 'Bob');
+    gameManager.joinRoom(roomCode, 'p3', 'Charlie');
+
+    const room = gameManager.startGame(roomCode, { totalRounds: 2 });
+    expect(room.game.totalCycles).toBe(2);
+    expect(room.game.totalRounds).toBe(6); // 2 cycles × 3 joueurs
+    expect(room.game.currentCycle).toBe(1);
+  });
+
+  test('Chaque joueur est maître exactement une fois par cycle', () => {
+    const { roomCode } = gameManager.createRoom('p1', 'Alice');
+    gameManager.joinRoom(roomCode, 'p2', 'Bob');
+    gameManager.joinRoom(roomCode, 'p3', 'Charlie');
+
+    const room = gameManager.startGame(roomCode, { totalRounds: 1 });
+    const seenPsychics = new Set();
+    seenPsychics.add(room.game.psychicId);
+
+    // Simuler la fin des 3 thèmes du cycle
+    for (let i = 0; i < 2; i++) {
+      const psychicId = gameManager.getRoom(roomCode).game.psychicId;
+      gameManager.submitClue(roomCode, psychicId, 'x');
+      gameManager.getRoom(roomCode).players
+        .filter(p => p.id !== psychicId)
+        .forEach(p => gameManager.submitGuess(roomCode, p.id, 10));
+      gameManager.revealResult(roomCode);
+      const next = gameManager.nextRound(roomCode);
+      if (next.gameState === 'playing') {
+        seenPsychics.add(next.game.psychicId);
+      }
+    }
+
+    expect(seenPsychics.size).toBe(3); // 3 joueurs différents ont été maîtres
   });
 });

@@ -127,6 +127,10 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
       setCurrentRoom(updatedRoom);
     };
 
+    const handleGuessAccepted = () => {
+      setHasSubmitted(true);
+    };
+
     socket.on('room-updated', handleRoomUpdated);
     socket.on('game-started', handleGameStarted);
     socket.on('target-revealed', handleTargetRevealed);
@@ -136,9 +140,9 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
     socket.on('game-finished', handleGameFinished);
     socket.on('game-reset', handleGameReset);
     socket.on('card-refreshed', handleCardRefreshed);
+    socket.on('guess-accepted', handleGuessAccepted);
 
     return () => {
-      // Retirer uniquement les handlers de ce composant, pas ceux des autres
       socket.off('room-updated', handleRoomUpdated);
       socket.off('game-started', handleGameStarted);
       socket.off('target-revealed', handleTargetRevealed);
@@ -148,6 +152,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
       socket.off('game-finished', handleGameFinished);
       socket.off('game-reset', handleGameReset);
       socket.off('card-refreshed', handleCardRefreshed);
+      socket.off('guess-accepted', handleGuessAccepted);
     };
   }, [socket, isPsychic]);
 
@@ -475,6 +480,8 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
               <ProgressBar
                 currentRound={game?.currentRound || 1}
                 totalRounds={game?.totalRounds || 1}
+                currentCycle={game?.currentCycle}
+                totalCycles={game?.totalCycles}
               />
             </div>
 
@@ -572,7 +579,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                   <h3 className="text-sm font-semibold mb-2">👥 Joueurs</h3>
                   <div className="space-y-1">
                     {currentRoom.players.map((player) => {
-                      const hasAnswered = game?.guesses?.some(g => g.playerId === player.id);
+                      const hasAnswered = game?.guesses?.some(g => g.playerId === player.id && (g.hasAnswered || g.guessValue !== undefined));
                       return (
                         <div
                           key={player.id}
@@ -764,8 +771,34 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                         <p className="text-blue-800 text-sm font-semibold">
                           ⏳ En attente des autres joueurs...
                         </p>
+                        {(() => {
+                          const expectedCount = currentRoom.players.filter(p => p.id !== game?.psychicId && !p.disconnected).length;
+                          const answeredCount = (game?.guesses || []).filter(g => g.hasAnswered || g.guessValue !== undefined).length;
+                          return (
+                            <p className="text-blue-700 text-xs mt-1">
+                              {answeredCount}/{expectedCount} joueurs ont validé
+                            </p>
+                          );
+                        })()}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* Indicateur "N/M ont validé" visible pour le maître aussi */}
+                {isPsychic && game?.clue && !showResult && !isSoloMode && (
+                  <div className="mt-3 text-center">
+                    {(() => {
+                      const expectedCount = currentRoom.players.filter(p => p.id !== game?.psychicId && !p.disconnected).length;
+                      const answeredCount = (game?.guesses || []).filter(g => g.hasAnswered || g.guessValue !== undefined).length;
+                      return (
+                        <div className="bg-purple-100/30 backdrop-blur-sm border border-purple-300/40 rounded-lg p-2">
+                          <p className="text-white text-sm">
+                            ⏳ {answeredCount}/{expectedCount} joueurs ont validé
+                          </p>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
