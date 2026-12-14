@@ -380,8 +380,24 @@ class GameManager {
     // Choisir psychique aléatoire au démarrage
     const randomPsychicIndex = Math.floor(Math.random() * room.players.length);
 
-    // Calculer totalRounds : utiliser settings.totalRounds si défini, sinon 2 * nb joueurs
-    const totalRounds = room.settings.totalRounds || (room.players.length * 2);
+    // Calculer : totalRounds = nombre de cycles (chaque joueur est maître 1 fois par cycle)
+    // En solo/teams, on garde la sémantique "nombre de thèmes" pour ne rien casser.
+    // En FFA et whosaid : totalCycles × nb joueurs = nombre total de thèmes.
+    const numPlayers = room.players.length;
+    const chosenCycles = room.settings.totalRounds || 2; // par défaut 2 cycles
+    let totalThemes;
+    if (room.settings.gameMode === 'teams' || room.settings.gameMode === 'solo') {
+      totalThemes = room.settings.totalRounds || (numPlayers * 2);
+    } else {
+      totalThemes = chosenCycles * numPlayers;
+    }
+    const totalCycles = (room.settings.gameMode === 'teams' || room.settings.gameMode === 'solo')
+      ? Math.max(1, Math.ceil(totalThemes / numPlayers))
+      : chosenCycles;
+
+    // Ordre des maîtres pour les cycles : permutation aléatoire des joueurs, répétée par cycle
+    // Chaque cycle réutilise le même ordre pour que chacun soit maître 1 fois par cycle.
+    const shuffledPlayerIndices = [...Array(numPlayers).keys()].sort(() => Math.random() - 0.5);
 
     // Choisir le premier psychique
     let firstPsychicIndex;
@@ -398,8 +414,8 @@ class GameManager {
       firstPsychicIndex = 0;
       firstPsychicId = room.players[0].id;
     } else {
-      // Mode FFA : psychique aléatoire
-      firstPsychicIndex = Math.floor(Math.random() * room.players.length);
+      // Mode FFA (et whosaid) : utiliser la permutation précalculée pour les cycles
+      firstPsychicIndex = shuffledPlayerIndices[0];
       firstPsychicId = room.players[firstPsychicIndex].id;
     }
 
@@ -425,8 +441,12 @@ class GameManager {
       targetValue: firstTarget,
       psychicIndex: firstPsychicIndex,
       psychicId: firstPsychicId,
-      currentRound: 1, // Premier round
-      totalRounds: totalRounds,
+      currentRound: 1, // "Thème" numéro 1 (compte chaque thème joué)
+      totalRounds: totalThemes, // Nombre total de thèmes
+      totalCycles: totalCycles, // Nombre total de cycles (tours complets)
+      currentCycle: 1, // Cycle actuel (1 à totalCycles)
+      psychicOrder: shuffledPlayerIndices, // Ordre fixe des maîtres pour les cycles
+      psychicCycleIndex: 0, // Position dans psychicOrder (0 à numPlayers-1)
       guesses: [],
       clue: null,
       startedAt: new Date(),
@@ -437,8 +457,8 @@ class GameManager {
     };
 
     console.log(`🎮 Partie créée dans ${roomCode}`);
-    console.log(`   Paramètres: timer=${room.settings.timerEnabled}, difficulté=${room.settings.difficulty}, tours=${totalRounds}`);
-    console.log(`▶️ Tour ${room.game.currentRound}/${totalRounds} dans ${roomCode}`);
+    console.log(`   Paramètres: timer=${room.settings.timerEnabled}, difficulté=${room.settings.difficulty}, thèmes=${totalThemes} (${totalCycles} cycles × ${numPlayers} joueurs)`);
+    console.log(`▶️ Tour ${room.game.currentRound}/${totalThemes} dans ${roomCode}`);
     console.log(`   Psychique: ${room.players[firstPsychicIndex].name}`);
     console.log(`   Carte: ${firstCard.left} ↔ ${firstCard.right}`);
 
@@ -766,14 +786,19 @@ class GameManager {
       game.psychicIndex = 0;
       game.psychicId = room.players[0].id;
     } else {
-      // Mode chacun pour soi
-      if (game.currentRound === 1) {
-        // Premier round : choisir un psychique aléatoire
-        game.psychicIndex = Math.floor(Math.random() * room.players.length);
-      } else {
-        // Rounds suivants : rotation normale
-        game.psychicIndex = (game.psychicIndex + 1) % room.players.length;
+      // Mode FFA/whosaid : suivre l'ordre précalculé (psychicOrder), par cycles
+      // Avancer dans l'ordre. Si on dépasse, on commence un nouveau cycle avec le même ordre.
+      game.psychicCycleIndex = (game.psychicCycleIndex || 0) + 1;
+      if (game.psychicCycleIndex >= room.players.length) {
+        game.psychicCycleIndex = 0;
+        game.currentCycle = (game.currentCycle || 1) + 1;
+        console.log(`🔁 Nouveau cycle ${game.currentCycle}/${game.totalCycles} dans ${roomCode}`);
       }
+      // Si l'ordre précalculé n'existe pas (ancienne partie), le reconstruire
+      if (!game.psychicOrder || game.psychicOrder.length !== room.players.length) {
+        game.psychicOrder = [...Array(room.players.length).keys()].sort(() => Math.random() - 0.5);
+      }
+      game.psychicIndex = game.psychicOrder[game.psychicCycleIndex];
       game.psychicId = room.players[game.psychicIndex].id;
     }
 
@@ -906,8 +931,17 @@ class GameManager {
       game.psychicIndex = 0;
       game.psychicId = room.players[0].id;
     } else {
-      // Mode chacun pour soi : rotation normale
-      game.psychicIndex = (game.psychicIndex + 1) % room.players.length;
+      // Mode FFA/whosaid : suivre l'ordre des cycles
+      game.psychicCycleIndex = (game.psychicCycleIndex || 0) + 1;
+      if (game.psychicCycleIndex >= room.players.length) {
+        game.psychicCycleIndex = 0;
+        game.currentCycle = (game.currentCycle || 1) + 1;
+        console.log(`🔁 Nouveau cycle ${game.currentCycle}/${game.totalCycles} dans ${roomCode}`);
+      }
+      if (!game.psychicOrder || game.psychicOrder.length !== room.players.length) {
+        game.psychicOrder = [...Array(room.players.length).keys()].sort(() => Math.random() - 0.5);
+      }
+      game.psychicIndex = game.psychicOrder[game.psychicCycleIndex];
       game.psychicId = room.players[game.psychicIndex].id;
     }
 
@@ -1180,6 +1214,78 @@ class GameManager {
    */
   getRemainingTime(roomCode) {
     return timerManager.getRemainingTime(roomCode);
+  }
+
+  /**
+   * Retourne une version sanitisée de la room pour un joueur spécifique.
+   * Masque les infos sensibles (targetValue, guesses des autres) sauf pendant le reveal.
+   * @param {string} roomCode - Code de la room
+   * @param {string} forPlayerId - ID du joueur destinataire (null = public, aucun détail)
+   * @returns {Object|null} Room sanitisée
+   */
+  getSanitizedRoom(roomCode, forPlayerId = null) {
+    const room = this.rooms.get(roomCode);
+    if (!room) return null;
+
+    // Clone superficiel pour ne pas muter l'état interne
+    const safeRoom = { ...room };
+
+    if (!room.game) {
+      return safeRoom;
+    }
+
+    const game = { ...room.game };
+    const isPsychic = forPlayerId && game.psychicId === forPlayerId;
+    const isRevealing = room.gameState === 'revealing' || room.gameState === 'scoring' || room.gameState === 'finished';
+
+    // Masquer la target sauf pour le maître ou pendant le reveal
+    if (!isPsychic && !isRevealing) {
+      game.targetValue = null;
+    }
+
+    // Masquer les guesses des autres joueurs tant qu'on n'est pas en reveal
+    if (!isRevealing) {
+      // Chaque joueur voit uniquement : sa propre guess, et un "hasAnswered" boolean pour les autres.
+      game.guesses = (game.guesses || []).map(g => {
+        if (g.playerId === forPlayerId) {
+          return g; // le joueur voit sa propre réponse
+        }
+        return { playerId: g.playerId, hasAnswered: true };
+      });
+    }
+
+    // Ne jamais exposer le deck complet aux clients (seule la carte actuelle est utile)
+    delete game.deck;
+
+    safeRoom.game = game;
+    return safeRoom;
+  }
+
+  /**
+   * Diffuse `room-updated` sanitisé à chaque joueur de la room via la connexion io.
+   * @param {Object} io - Instance Socket.IO
+   * @param {string} roomCode - Code de la room
+   * @param {string} [eventName='room-updated'] - Nom de l'event à émettre
+   * @param {Object} [extraPayload={}] - Données additionnelles à inclure dans la payload
+   */
+  emitSanitizedRoom(io, roomCode, eventName = 'room-updated', extraPayload = {}) {
+    const room = this.rooms.get(roomCode);
+    if (!room) return;
+
+    room.players.forEach(player => {
+      if (player.disconnected) return;
+      const socket = io.sockets.sockets.get(player.id);
+      if (!socket) return;
+
+      const sanitized = this.getSanitizedRoom(roomCode, player.id);
+      // 'room-updated' historique = payload = room directement (compat frontend).
+      // Les autres events = payload wrappée {room, ...extraPayload} comme avant.
+      if (eventName === 'room-updated') {
+        socket.emit(eventName, sanitized);
+      } else {
+        socket.emit(eventName, { ...extraPayload, room: sanitized });
+      }
+    });
   }
 }
 

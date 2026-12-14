@@ -56,15 +56,15 @@ export function setupSocketHandlers(io) {
       // Rejoindre la room Socket.IO
       socket.join(roomCode);
 
-      // Envoyer la confirmation au créateur
+      // Envoyer la confirmation au créateur (sanitisée pour ce joueur)
       socket.emit('room-created', {
         success: true,
         roomCode,
-        room
+        room: gameManager.getSanitizedRoom(roomCode, socket.id)
       });
 
-      // Informer tous les clients de la room
-      io.to(roomCode).emit('room-updated', room);
+      // Informer tous les clients de la room (chacun reçoit sa version sanitisée)
+      gameManager.emitSanitizedRoom(io, roomCode, 'room-updated');
 
       // Diffuser la mise à jour de la liste des rooms publiques
       broadcastRoomsList();
@@ -98,11 +98,11 @@ export function setupSocketHandlers(io) {
       // Rejoindre la room Socket.IO
       socket.join(roomCode.toUpperCase());
 
-      // Confirmer au joueur qu'il a rejoint
+      // Confirmer au joueur qu'il a rejoint (sanitisé pour ce joueur)
       socket.emit('room-joined', {
         success: true,
         roomCode: roomCode.toUpperCase(),
-        room
+        room: gameManager.getSanitizedRoom(roomCode.toUpperCase(), socket.id)
       });
 
       // Si la partie est en cours et que le joueur qui rejoint est le psychique, lui envoyer la cible
@@ -112,8 +112,8 @@ export function setupSocketHandlers(io) {
         });
       }
 
-      // Informer tous les clients de la room de la mise à jour
-      io.to(roomCode.toUpperCase()).emit('room-updated', room);
+      // Informer tous les clients de la room (chacun reçoit sa version sanitisée)
+      gameManager.emitSanitizedRoom(io, roomCode.toUpperCase(), 'room-updated');
 
       // Notifier les autres joueurs
       socket.to(roomCode.toUpperCase()).emit('player-joined', {
@@ -146,7 +146,7 @@ export function setupSocketHandlers(io) {
         room = gameManager.leaveRoom(roomCode, socket.id);
 
         if (room) {
-          io.to(roomCode).emit('room-updated', room);
+          gameManager.emitSanitizedRoom(io, roomCode, 'room-updated');
           io.to(roomCode).emit('player-left', {
             playerId: socket.id
           });
@@ -159,7 +159,7 @@ export function setupSocketHandlers(io) {
         room = gameManager.markPlayerDisconnected(roomCode, socket.id);
 
         if (room) {
-          io.to(roomCode).emit('room-updated', room);
+          gameManager.emitSanitizedRoom(io, roomCode, 'room-updated');
           io.to(roomCode).emit('player-disconnected', {
             playerId: socket.id,
             playerName: playerBefore?.name
@@ -175,8 +175,7 @@ export function setupSocketHandlers(io) {
               console.log(`🎯 Cible ${room.game.targetValue} envoyée au nouveau maître ${room.game.psychicId}`);
             }
             io.to(roomCode).emit('psychic-changed', {
-              newPsychicId: room.game.psychicId,
-              room
+              newPsychicId: room.game.psychicId
             });
           }
 
@@ -184,7 +183,7 @@ export function setupSocketHandlers(io) {
           setTimeout(() => {
             const cleanedRoom = gameManager.cleanupDisconnectedPlayers(roomCode);
             if (cleanedRoom) {
-              io.to(roomCode).emit('room-updated', cleanedRoom);
+              gameManager.emitSanitizedRoom(io, roomCode, 'room-updated');
             }
           }, 30000);
         }
@@ -213,11 +212,8 @@ export function setupSocketHandlers(io) {
         return;
       }
 
-      // Envoyer l'état du jeu à tous les joueurs (gameState=playing, currentRound=1)
-      io.to(roomCode).emit('game-started', {
-        success: true,
-        room
-      });
+      // Envoyer l'état du jeu à tous les joueurs (chacun reçoit sa version sanitisée)
+      gameManager.emitSanitizedRoom(io, roomCode, 'game-started', { success: true });
 
       // Diffuser la liste (la room n'est plus 'waiting')
       broadcastRoomsList();
@@ -228,10 +224,7 @@ export function setupSocketHandlers(io) {
         if (!currentRoom || currentRoom.gameState !== 'playing') return;
 
         // Envoyer round-started pour initialiser l'UI du round 1
-        io.to(roomCode).emit('round-started', {
-          success: true,
-          room: currentRoom
-        });
+        gameManager.emitSanitizedRoom(io, roomCode, 'round-started', { success: true });
 
         // Envoyer la cible au psychique
         if (currentRoom.game && currentRoom.game.psychicId) {
@@ -254,10 +247,7 @@ export function setupSocketHandlers(io) {
           };
 
           const onExpire = (roomCode) => {
-            io.to(roomCode).emit('timer-expired', {
-              roomCode,
-              room: gameManager.getRoom(roomCode)
-            });
+            io.to(roomCode).emit('timer-expired', { roomCode });
           };
 
           gameManager.startRoundTimer(roomCode, 'psychic', onTick, onExpire);
@@ -279,11 +269,8 @@ export function setupSocketHandlers(io) {
         return;
       }
 
-      // Informer tous les joueurs du changement de carte
-      io.to(roomCode).emit('card-refreshed', {
-        success: true,
-        room
-      });
+      // Informer tous les joueurs du changement de carte (chacun reçoit sa version sanitisée)
+      gameManager.emitSanitizedRoom(io, roomCode, 'card-refreshed', { success: true });
     });
 
     // Le psychique soumet un indice
@@ -300,12 +287,32 @@ export function setupSocketHandlers(io) {
         return;
       }
 
-      // Informer tous les joueurs de l'indice
-      io.to(roomCode).emit('clue-submitted', {
-        success: true,
-        clue,
-        room
-      });
+      // Informer tous les joueurs de l'indice (clue est public)
+      gameManager.emitSanitizedRoom(io, roomCode, 'clue-submitted', { success: true, clue });
+
+      // Démarrer le timer des joueurs si activé
+      if (room.settings.timerEnabled) {
+        const onTick = (remainingTime) => {
+          io.to(roomCode).emit('timer-tick', { remainingTime, roomCode });
+        };
+        const onExpire = (rc) => {
+          // Forcer la révélation même si tous n'ont pas répondu
+          const expiredRoom = gameManager.getRoom(rc);
+          if (expiredRoom && expiredRoom.gameState === 'playing') {
+            expiredRoom.gameState = 'revealing';
+            const resultData = gameManager.revealResult(rc);
+            if (resultData) {
+              gameManager.emitSanitizedRoom(io, rc, 'result-revealed', {
+                success: true,
+                result: resultData.result
+              });
+              gameManager.emitSanitizedRoom(io, rc, 'room-updated');
+            }
+          }
+          io.to(rc).emit('timer-expired', { roomCode: rc });
+        };
+        gameManager.startRoundTimer(roomCode, 'players', onTick, onExpire);
+      }
     });
 
     // Les joueurs soumettent leur réponse
@@ -322,21 +329,57 @@ export function setupSocketHandlers(io) {
         return;
       }
 
-      // Passer automatiquement à la révélation
+      // Confirmation privée au joueur qui vient de soumettre
+      socket.emit('guess-accepted', {
+        success: true,
+        value
+      });
+
+      // Si on est encore en 'playing' (pas tous répondu), broadcast la room sanitisée
+      // pour que l'UI affiche "N/M ont validé" sans exposer les valeurs
+      if (room.gameState === 'playing') {
+        gameManager.emitSanitizedRoom(io, roomCode, 'room-updated');
+        return;
+      }
+
+      // Sinon on est passé à 'revealing' : déclencher le reveal
       const resultData = gameManager.revealResult(roomCode);
 
       if (resultData) {
-        // Informer tous les joueurs du résultat
-        io.to(roomCode).emit('result-revealed', {
+        // Informer tous les joueurs du résultat (chacun reçoit sa version sanitisée - reveal visible)
+        gameManager.emitSanitizedRoom(io, roomCode, 'result-revealed', {
           success: true,
-          result: resultData.result,
-          room: resultData.room
+          result: resultData.result
         });
-
-        // Émettre aussi room-updated pour s'assurer que les scores sont bien mis à jour partout
-        io.to(roomCode).emit('room-updated', resultData.room);
+        gameManager.emitSanitizedRoom(io, roomCode, 'room-updated');
       }
     });
+
+    // Helper : annonce un nouveau round (sanitize + cible privée + timer)
+    const announceNewRound = (roomCode, room) => {
+      // Nouveau tour (sanitisé)
+      gameManager.emitSanitizedRoom(io, roomCode, 'round-started', { success: true });
+
+      // Envoyer la cible UNIQUEMENT au nouveau psychique
+      const psychicSocket = io.sockets.sockets.get(room.game.psychicId);
+      if (psychicSocket) {
+        psychicSocket.emit('target-revealed', { targetValue: room.game.targetValue });
+        console.log(`🎯 Cible ${room.game.targetValue} envoyée au psychique ${room.game.psychicId}`);
+      } else {
+        console.warn(`⚠️ Socket psychique ${room.game.psychicId} introuvable`);
+      }
+
+      // Démarrer le timer psychique si activé
+      if (room.settings.timerEnabled) {
+        const onTick = (remainingTime) => {
+          io.to(roomCode).emit('timer-tick', { remainingTime, roomCode });
+        };
+        const onExpire = (rc) => {
+          io.to(rc).emit('timer-expired', { roomCode: rc });
+        };
+        gameManager.startRoundTimer(roomCode, 'psychic', onTick, onExpire);
+      }
+    };
 
     // Passer au tour suivant
     socket.on('next-round', ({ roomCode }) => {
@@ -353,48 +396,9 @@ export function setupSocketHandlers(io) {
       }
 
       if (room.gameState === 'finished') {
-        // La partie est terminée
-        io.to(roomCode).emit('game-finished', {
-          success: true,
-          room
-        });
+        gameManager.emitSanitizedRoom(io, roomCode, 'game-finished', { success: true });
       } else {
-        // Nouveau tour
-        io.to(roomCode).emit('round-started', {
-          success: true,
-          room
-        });
-
-        // Envoyer la nouvelle cible au nouveau psychique
-        // ⭐ CORRECTION : Utiliser le socket directement, pas io.to()
-        const psychicSocket = io.sockets.sockets.get(room.game.psychicId);
-        if (psychicSocket) {
-          psychicSocket.emit('target-revealed', {
-            targetValue: room.game.targetValue
-          });
-          console.log(`🎯 Cible ${room.game.targetValue} envoyée au psychique ${room.game.psychicId}`);
-        } else {
-          console.warn(`⚠️ Socket psychique ${room.game.psychicId} introuvable`);
-        }
-
-        // Si le timer est activé, démarrer avec callbacks tick et expire
-        if (room.settings.timerEnabled && room.settings.timerDuration) {
-          const onTick = (remainingTime) => {
-            io.to(roomCode).emit('timer-tick', {
-              remainingTime,
-              roomCode
-            });
-          };
-
-          const onExpire = (roomCode) => {
-            io.to(roomCode).emit('timer-expired', {
-              roomCode,
-              room: gameManager.getRoom(roomCode)
-            });
-          };
-
-          gameManager.startRoundTimer(roomCode, onTick, onExpire);
-        }
+        announceNewRound(roomCode, room);
       }
     });
 
@@ -413,47 +417,9 @@ export function setupSocketHandlers(io) {
       }
 
       if (room.gameState === 'finished') {
-        // La partie est terminée
-        io.to(roomCode).emit('game-finished', {
-          success: true,
-          room
-        });
+        gameManager.emitSanitizedRoom(io, roomCode, 'game-finished', { success: true });
       } else {
-        // Nouveau tour avec même thème
-        io.to(roomCode).emit('round-started', {
-          success: true,
-          room
-        });
-
-        // Envoyer la nouvelle cible au nouveau psychique
-        const psychicSocket = io.sockets.sockets.get(room.game.psychicId);
-        if (psychicSocket) {
-          psychicSocket.emit('target-revealed', {
-            targetValue: room.game.targetValue
-          });
-          console.log(`🎯 Cible ${room.game.targetValue} envoyée au psychique ${room.game.psychicId}`);
-        } else {
-          console.warn(`⚠️ Socket psychique ${room.game.psychicId} introuvable`);
-        }
-
-        // Si le timer est activé, démarrer avec callbacks tick et expire
-        if (room.settings.timerEnabled && room.settings.timerDuration) {
-          const onTick = (remainingTime) => {
-            io.to(roomCode).emit('timer-tick', {
-              remainingTime,
-              roomCode
-            });
-          };
-
-          const onExpire = (roomCode) => {
-            io.to(roomCode).emit('timer-expired', {
-              roomCode,
-              room: gameManager.getRoom(roomCode)
-            });
-          };
-
-          gameManager.startRoundTimer(roomCode, onTick, onExpire);
-        }
+        announceNewRound(roomCode, room);
       }
     });
 
@@ -471,10 +437,7 @@ export function setupSocketHandlers(io) {
         return;
       }
 
-      io.to(roomCode).emit('game-reset', {
-        success: true,
-        room
-      });
+      gameManager.emitSanitizedRoom(io, roomCode, 'game-reset', { success: true });
 
       // La room redevient 'waiting'
       broadcastRoomsList();
@@ -517,7 +480,7 @@ export function setupSocketHandlers(io) {
           if (room.gameState === 'waiting') {
             const updatedRoom = gameManager.leaveRoom(room.code, socket.id);
             if (updatedRoom) {
-              io.to(room.code).emit('room-updated', updatedRoom);
+              gameManager.emitSanitizedRoom(io, room.code, 'room-updated');
               io.to(room.code).emit('player-left', {
                 playerId: socket.id,
                 playerName: player.name
@@ -528,7 +491,7 @@ export function setupSocketHandlers(io) {
             const wasPsychic = room.game && room.game.psychicId === socket.id;
             const updatedRoom = gameManager.markPlayerDisconnected(room.code, socket.id);
             if (updatedRoom) {
-              io.to(room.code).emit('room-updated', updatedRoom);
+              gameManager.emitSanitizedRoom(io, room.code, 'room-updated');
               io.to(room.code).emit('player-disconnected', {
                 playerId: socket.id,
                 playerName: player.name
@@ -544,8 +507,7 @@ export function setupSocketHandlers(io) {
                   console.log(`🎯 Cible ${updatedRoom.game.targetValue} envoyée au nouveau maître ${updatedRoom.game.psychicId}`);
                 }
                 io.to(room.code).emit('psychic-changed', {
-                  newPsychicId: updatedRoom.game.psychicId,
-                  room: updatedRoom
+                  newPsychicId: updatedRoom.game.psychicId
                 });
               }
 
@@ -553,7 +515,7 @@ export function setupSocketHandlers(io) {
               setTimeout(() => {
                 const cleanedRoom = gameManager.cleanupDisconnectedPlayers(room.code);
                 if (cleanedRoom) {
-                  io.to(room.code).emit('room-updated', cleanedRoom);
+                  gameManager.emitSanitizedRoom(io, room.code, 'room-updated');
                 } else {
                   console.log(`🗑️ Room ${room.code} supprimée après nettoyage`);
                 }
@@ -627,9 +589,9 @@ export function setupSocketHandlers(io) {
       socket.emit('custom-cards-exported', { json });
     });
 
-    // Debug: obtenir l'état d'une room
+    // Debug: obtenir l'état d'une room (sanitisé pour le demandeur)
     socket.on('get-room-state', ({ roomCode }) => {
-      const room = gameManager.getRoom(roomCode);
+      const room = gameManager.getSanitizedRoom(roomCode, socket.id);
       socket.emit('room-state', room);
     });
   });
