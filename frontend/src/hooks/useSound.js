@@ -51,7 +51,7 @@ export default function useSound() {
   }, [prefs]);
 
   // Helper : joue une enveloppe simple avec une onde donnée
-  const beep = useCallback(({ freq = 440, duration = 0.1, type = 'sine', gain = 1, slide = 0, delay = 0 }) => {
+  const beep = useCallback(({ freq = 440, duration = 0.1, type = 'sine', gain = 1, slide = 0, delay = 0, filter = null }) => {
     if (prefs.muted) return;
     const ctx = getCtx();
     if (!ctx) return;
@@ -65,48 +65,61 @@ export default function useSound() {
     }
 
     const g = ctx.createGain();
-    const peak = Math.max(0, Math.min(1, prefs.volume)) * gain;
+    // Baisse générale : facteur 0.5 pour ne pas saturer les oreilles
+    const peak = Math.max(0, Math.min(1, prefs.volume)) * gain * 0.5;
     g.gain.setValueAtTime(0.0001, start);
-    g.gain.exponentialRampToValueAtTime(peak, start + 0.01);
+    g.gain.exponentialRampToValueAtTime(peak, start + 0.02);
     g.gain.exponentialRampToValueAtTime(0.0001, start + duration);
 
+    // Optionnel : passer à travers un filtre lowpass pour adoucir
+    let out = g;
+    if (filter) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = filter;
+      g.connect(f);
+      out = f;
+    }
+
     osc.connect(g);
-    g.connect(ctx.destination);
+    out.connect(ctx.destination);
     osc.start(start);
     osc.stop(start + duration + 0.02);
   }, [prefs, getCtx]);
 
   const playClick = useCallback(() => {
-    beep({ freq: 500, duration: 0.05, type: 'triangle', gain: 0.3 });
+    beep({ freq: 500, duration: 0.05, type: 'triangle', gain: 0.25, filter: 2000 });
   }, [beep]);
 
   const playValidate = useCallback(() => {
-    beep({ freq: 523.25, duration: 0.08, type: 'sine', gain: 0.5 }); // do5
-    beep({ freq: 784, duration: 0.12, type: 'sine', gain: 0.5, delay: 0.08 }); // sol5
+    // Petite sonnerie douce (do5 → mi5) avec filtre pour un rendu plus "mallet" que "beep"
+    beep({ freq: 523.25, duration: 0.18, type: 'sine', gain: 0.35, filter: 1800 });
+    beep({ freq: 659.25, duration: 0.22, type: 'sine', gain: 0.30, filter: 1800, delay: 0.09 });
   }, [beep]);
 
   const playReveal = useCallback(() => {
-    // "Woosh" montant
-    beep({ freq: 200, duration: 0.3, type: 'sawtooth', gain: 0.25, slide: 500 });
+    // Woosh léger descendant/montant, très atténué
+    beep({ freq: 300, duration: 0.25, type: 'sine', gain: 0.18, slide: 300, filter: 1500 });
   }, [beep]);
 
   const playSuccess = useCallback(() => {
-    // Arpège C-E-G
-    beep({ freq: 523.25, duration: 0.1, type: 'sine', gain: 0.5 });
-    beep({ freq: 659.25, duration: 0.1, type: 'sine', gain: 0.5, delay: 0.08 });
-    beep({ freq: 783.99, duration: 0.2, type: 'sine', gain: 0.6, delay: 0.16 });
+    // Arpège C-E-G doux, filtré
+    beep({ freq: 523.25, duration: 0.18, type: 'sine', gain: 0.30, filter: 2000 });
+    beep({ freq: 659.25, duration: 0.18, type: 'sine', gain: 0.30, filter: 2000, delay: 0.09 });
+    beep({ freq: 783.99, duration: 0.30, type: 'sine', gain: 0.35, filter: 2000, delay: 0.18 });
   }, [beep]);
 
   const playError = useCallback(() => {
-    beep({ freq: 220, duration: 0.15, type: 'square', gain: 0.3, slide: -40 });
+    // Court et discret
+    beep({ freq: 180, duration: 0.12, type: 'sine', gain: 0.18, slide: -30, filter: 800 });
   }, [beep]);
 
   const playFinish = useCallback(() => {
-    // Fanfare courte
-    beep({ freq: 523.25, duration: 0.15, type: 'triangle', gain: 0.5 });
-    beep({ freq: 659.25, duration: 0.15, type: 'triangle', gain: 0.5, delay: 0.15 });
-    beep({ freq: 783.99, duration: 0.15, type: 'triangle', gain: 0.5, delay: 0.3 });
-    beep({ freq: 1046.5, duration: 0.4, type: 'triangle', gain: 0.6, delay: 0.45 });
+    // Fanfare arpégée, douce grâce aux filtres
+    beep({ freq: 523.25, duration: 0.15, type: 'sine', gain: 0.35, filter: 2000 });
+    beep({ freq: 659.25, duration: 0.15, type: 'sine', gain: 0.35, filter: 2000, delay: 0.13 });
+    beep({ freq: 783.99, duration: 0.15, type: 'sine', gain: 0.40, filter: 2000, delay: 0.26 });
+    beep({ freq: 1046.5, duration: 0.45, type: 'sine', gain: 0.45, filter: 2200, delay: 0.40 });
   }, [beep]);
 
   const setMuted = useCallback((muted) => {

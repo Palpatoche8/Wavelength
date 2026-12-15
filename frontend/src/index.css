@@ -17,11 +17,11 @@
 :root[data-theme="default"] {
   --bg-gradient: linear-gradient(135deg, #8b5cf6 0%, #a855f7 50%, #6366f1 100%);
   --bg-solid: #6d28d9;
-  --surface: rgba(255, 255, 255, 0.10);
-  --surface-strong: rgba(255, 255, 255, 0.18);
-  --surface-border: rgba(255, 255, 255, 0.22);
+  --surface: rgba(255, 255, 255, 0.14);
+  --surface-strong: rgba(255, 255, 255, 0.22);
+  --surface-border: rgba(255, 255, 255, 0.30);
   --text-main: #ffffff;
-  --text-muted: rgba(255, 255, 255, 0.75);
+  --text-muted: rgba(255, 255, 255, 0.90);
   --accent-primary: #a855f7;
   --accent-secondary: #ec4899;
   --dial-arc: #e5e7eb;
@@ -34,13 +34,14 @@
 }
 
 :root[data-theme="light"] {
-  --bg-gradient: linear-gradient(135deg, #e0e7ff 0%, #ddd6fe 50%, #fce7f3 100%);
-  --bg-solid: #f5f3ff;
-  --surface: rgba(255, 255, 255, 0.55);
-  --surface-strong: rgba(255, 255, 255, 0.70);
-  --surface-border: rgba(109, 40, 217, 0.18);
+  /* Adouci : moins saturé, plus pastel, surfaces plus opaques pour lisibilité */
+  --bg-gradient: linear-gradient(135deg, #eef2ff 0%, #ede9fe 50%, #fdf2f8 100%);
+  --bg-solid: #f8fafc;
+  --surface: rgba(255, 255, 255, 0.75);
+  --surface-strong: rgba(255, 255, 255, 0.90);
+  --surface-border: rgba(124, 58, 237, 0.20);
   --text-main: #1f2937;
-  --text-muted: rgba(31, 41, 55, 0.70);
+  --text-muted: rgba(31, 41, 55, 0.75);
   --accent-primary: #7c3aed;
   --accent-secondary: #db2777;
   --dial-arc: #d1d5db;
@@ -55,30 +56,30 @@
 :root[data-theme="dark"] {
   --bg-gradient: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #312e81 100%);
   --bg-solid: #0f172a;
-  --surface: rgba(255, 255, 255, 0.06);
-  --surface-strong: rgba(255, 255, 255, 0.12);
-  --surface-border: rgba(255, 255, 255, 0.14);
-  --text-main: #e5e7eb;
-  --text-muted: rgba(229, 231, 235, 0.65);
+  --surface: rgba(255, 255, 255, 0.12);
+  --surface-strong: rgba(255, 255, 255, 0.20);
+  --surface-border: rgba(255, 255, 255, 0.25);
+  --text-main: #ffffff;
+  --text-muted: rgba(255, 255, 255, 0.85);
   --accent-primary: #8b5cf6;
   --accent-secondary: #ec4899;
-  --dial-arc: #475569;
-  --dial-arc-glow: rgba(139, 92, 246, 0.2);
+  --dial-arc: #94a3b8;
+  --dial-arc-glow: rgba(139, 92, 246, 0.3);
   --dial-needle-start: #8b5cf6;
   --dial-needle-end: #ec4899;
-  --zone-green: rgba(34, 197, 94, 0.85);
-  --zone-yellow: rgba(234, 179, 8, 0.80);
-  --zone-orange: rgba(249, 115, 22, 0.75);
+  --zone-green: rgba(34, 197, 94, 0.9);
+  --zone-yellow: rgba(234, 179, 8, 0.85);
+  --zone-orange: rgba(249, 115, 22, 0.80);
 }
 
 :root[data-theme="neon"] {
   --bg-gradient: linear-gradient(135deg, #020617 0%, #1e1b4b 50%, #4c1d95 100%);
   --bg-solid: #020617;
-  --surface: rgba(16, 185, 129, 0.10);
-  --surface-strong: rgba(16, 185, 129, 0.20);
-  --surface-border: rgba(16, 185, 129, 0.45);
-  --text-main: #a7f3d0;
-  --text-muted: rgba(167, 243, 208, 0.70);
+  --surface: rgba(16, 185, 129, 0.15);
+  --surface-strong: rgba(16, 185, 129, 0.28);
+  --surface-border: rgba(16, 185, 129, 0.55);
+  --text-main: #ffffff;
+  --text-muted: rgba(255, 255, 255, 0.90);
   --accent-primary: #10b981;
   --accent-secondary: #22d3ee;
   --dial-arc: #34d399;
@@ -91,32 +92,33 @@
 }
 
 :root[data-theme="pastel"] {
-  --bg-gradient: linear-gradient(135deg, #fbcfe8 0%, #fef3c7 50%, #bae6fd 100%);
-  --bg-solid: #fef3c7;
-  --surface: rgba(255, 255, 255, 0.55);
-  --surface-strong: rgba(255, 255, 255, 0.72);
-  --surface-border: rgba(236, 72, 153, 0.25);
-  --text-main: #4c1d95;
-  --text-muted: rgba(76, 29, 149, 0.65);
-  --accent-primary: #f472b6;
-  --accent-secondary: #fb923c;
+  /* Adouci : surfaces plus denses, texte plus contrasté */
+  --bg-gradient: linear-gradient(135deg, #fce7f3 0%, #fef3c7 50%, #e0f2fe 100%);
+  --bg-solid: #fef9f3;
+  --surface: rgba(255, 255, 255, 0.72);
+  --surface-strong: rgba(255, 255, 255, 0.88);
+  --surface-border: rgba(236, 72, 153, 0.22);
+  --text-main: #312e81;
+  --text-muted: rgba(49, 46, 129, 0.75);
+  --accent-primary: #db2777;
+  --accent-secondary: #ea580c;
   --dial-arc: #fde68a;
-  --dial-arc-glow: rgba(244, 114, 182, 0.3);
-  --dial-needle-start: #f472b6;
-  --dial-needle-end: #fb923c;
-  --zone-green: rgba(134, 239, 172, 0.9);
-  --zone-yellow: rgba(253, 224, 71, 0.9);
-  --zone-orange: rgba(253, 186, 116, 0.9);
+  --dial-arc-glow: rgba(244, 114, 182, 0.25);
+  --dial-needle-start: #db2777;
+  --dial-needle-end: #ea580c;
+  --zone-green: rgba(22, 163, 74, 0.85);
+  --zone-yellow: rgba(202, 138, 4, 0.85);
+  --zone-orange: rgba(234, 88, 12, 0.80);
 }
 
 :root[data-theme="retro"] {
   --bg-gradient: linear-gradient(135deg, #78350f 0%, #92400e 50%, #b45309 100%);
   --bg-solid: #78350f;
-  --surface: rgba(255, 237, 213, 0.10);
-  --surface-strong: rgba(255, 237, 213, 0.20);
-  --surface-border: rgba(254, 215, 170, 0.35);
-  --text-main: #fef3c7;
-  --text-muted: rgba(254, 243, 199, 0.70);
+  --surface: rgba(255, 237, 213, 0.18);
+  --surface-strong: rgba(255, 237, 213, 0.30);
+  --surface-border: rgba(254, 215, 170, 0.50);
+  --text-main: #fffbeb;
+  --text-muted: rgba(255, 251, 235, 0.88);
   --accent-primary: #f97316;
   --accent-secondary: #facc15;
   --dial-arc: #fde68a;

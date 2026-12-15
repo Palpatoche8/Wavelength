@@ -90,7 +90,8 @@ function FinishedScreen({ room, playerName, onReplay, onLeave }) {
       }))
     : [];
 
-  const podiumHeights = ['h-32', 'h-40', 'h-28']; // 2e, 1er, 3e
+  // Hauteurs indexées PAR RANG (1er, 2e, 3e) — pas par position visuelle
+  const podiumHeights = ['h-44', 'h-32', 'h-24']; // 1er / 2e / 3e
   const podiumOrder = [top3[1], top3[0], top3[2]].filter(Boolean);
 
   return (
@@ -223,18 +224,21 @@ function FinishedScreen({ room, playerName, onReplay, onLeave }) {
             <h2 className="text-lg font-bold text-white mb-2">📚 Récap des thèmes (dernier cycle)</h2>
             <ul className="space-y-2 max-h-72 overflow-y-auto">
               {themesRecap.map((t, i) => (
-                <li key={i} className="bg-white/5 p-3 rounded-lg">
+                <li key={i} className="bg-white/10 p-3 rounded-lg border border-white/15">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="flex-1 min-w-0">
-                      <p className="text-white font-semibold text-sm truncate">
+                      <p className="text-white font-bold text-sm truncate">
                         {t.card?.left} ↔ {t.card?.right}
                       </p>
-                      <p className="text-white/70 text-xs mt-0.5 truncate">
-                        <strong>{t.masterName}</strong> : « {t.clue || '—'} » (cible : {t.target})
+                      <p className="text-white/90 text-xs mt-1 truncate">
+                        <strong className="text-white">{t.masterName}</strong>
+                        {' : '}
+                        <span className="italic">« {t.clue || '—'} »</span>
+                        <span className="text-white/70"> (cible : {t.target})</span>
                       </p>
                     </div>
                     {t.topGuess && (
-                      <span className="text-xs bg-white/20 text-white px-2 py-1 rounded-full whitespace-nowrap">
+                      <span className="text-xs bg-white/25 text-white font-semibold px-2 py-1 rounded-full whitespace-nowrap">
                         Meilleur : {t.topGuess.guessValue} ({t.topGuess.points} pts)
                       </span>
                     )}
