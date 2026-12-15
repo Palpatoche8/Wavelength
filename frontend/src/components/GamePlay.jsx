@@ -724,7 +724,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                         >
                           <div className="flex items-center gap-2">
                             <div>
-                              <p className="font-medium text-sm">
+                              <p className="font-medium text-sm text-gray-800">
                                 {player.name}
                                 {player.name === playerName && ' (Vous)'}
                                 {player.disconnected && (
@@ -740,7 +740,7 @@ function GamePlay({ room, socket, playerName, onLeaveRoom }) {
                               <span className="inline-block w-3 h-3 bg-green-500 rounded-full" title="A répondu"></span>
                             )}
                           </div>
-                          <ScorePulse value={player.score} className="font-bold text-sm" />
+                          <ScorePulse value={player.score} className="font-bold text-sm text-gray-800" />
                         </div>
                       );
                     })}

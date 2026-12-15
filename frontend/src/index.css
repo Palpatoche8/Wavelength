@@ -139,7 +139,10 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   background: var(--bg-solid);
-  color: var(--text-main);
+  /* IMPORTANT : pas de color par défaut sur body — sinon les textes sans
+     classe text-* explicite dans des blocs à fond clair (bg-white/bg-gray-50)
+     héritent d'une couleur claire en thème sombre → texte invisible.
+     Chaque composant gère sa couleur via Tailwind. */
 }
 
 code {
